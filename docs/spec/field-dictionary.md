@@ -212,7 +212,7 @@ SQLite 注意：开启 WAL、`busy_timeout=5000`，写事务用 `BEGIN IMMEDIATE
 - `session.prompt` 的 `model` 为可选对象 `{provider, model}`：控制端从心跳上报的模型列表（按 provider 分组）中选择；缺省时受控端沿用该会话当前模型。受控端执行前先 `selectModel`（等价 DSH 会话级选模型），不可用则返回 `session/model-unavailable`。
 - `session.create` 的 `model` 同理，用于新建会话时指定初始模型。
 
-> **Lite 允许的指令子集**：`agent.ping`、`session.prompt`、`session.cancel`、`session.rename`、`session.archive`、`approval.respond`、`question.respond`、`session.create`、`session.snapshot`、`env.info`；`project.create` 需 PC 本地确认且默认关闭。`session.snapshot` 用于 gap 恢复/全量补偿；Lite 的流式主路径是**快照上传 + 增量拉取**（[server-design.md](./server-design.md)），不是指令轮询。
+> **Lite 允许的指令子集**：`agent.ping`、`session.prompt`、`session.cancel`、`session.rename`、`session.archive`、`approval.respond`、`question.respond`、`session.create`、`session.snapshot`、`env.info`、`file.list`、`file.read`、`file.write`、`file.mkdir`、`file.upload.*`；`project.create` 需 PC 本地确认且默认关闭。`session.snapshot` 用于 gap 恢复/全量补偿；Lite 的流式主路径是**快照上传 + 增量拉取**（[server-design.md](./server-design.md)），不是指令轮询。
 
 ## 7. 任务生命周期 / 调度 / 触发（潜在功能设计）
 
@@ -235,4 +235,37 @@ SQLite 注意：开启 WAL、`busy_timeout=5000`，写事务用 `BEGIN IMMEDIATE
 - **调度器**：`schedule.*` 的 `cron` 为 5 段 cron 表达式（受控端本地时区）；调度执行结果以任务形式体现（`schedule.create` 的 `task` 即任务定义模板）。
 - **触发器**：`trigger.fire` 手动触发一次；事件触发（如「任务完成」「收到指令」）作为后续扩展，事件类型在 `capabilities` 中协商。
 - 全部复用 `session.prompt` 的 HPKE Auth 信封与 `ctr/exp/mid` 可靠性语义；scope 需在配对时显式授予（默认不含 `task.*` / `schedule.*` / `trigger.*`）。
+
+## 8. 文件读取与上传（L1 已实现）
+
+受控端在**白名单根目录**内提供只读文件浏览/阅读与写入/上传能力。所有路径与内容都在 HPKE 信封内，服务端只搬运密文；`file.*` 默认**不授予 scope**，且 `allowedRoots` 为空时一律拒绝（默认拒绝）。
+
+| `type` | 明文载荷 | 结果 | scope |
+| --- | --- | --- | --- |
+| `file.list` | `{path, include_hidden?, limit?}` | `{path, entries[], truncated}` | `file.read` |
+| `file.read` | `{path, offset?, max_bytes?}` | `{path, size, mtime, sha256, encoding, content, next_offset, truncated}` | `file.read` |
+| `file.write` | `{path, data, encoding?, overwrite?}` | `{path, size, sha256}` | `file.write` |
+| `file.mkdir` | `{path}` | `{path}` | `file.write` |
+| `file.upload.begin` | `{path, size, sha256, overwrite?}` | `{upload_id, chunk_size, expires_at}` | `file.write` |
+| `file.upload.chunk` | `{upload_id, seq, data}` | `{received, next_seq}` | `file.write` |
+| `file.upload.commit` | `{upload_id}` | `{path, size, sha256}` | `file.write` |
+| `file.upload.abort` | `{upload_id}` | `{aborted}` | `file.write` |
+
+字段语义：
+
+- `file.list`：`path` 必须是**绝对路径**且落在 `allowedRoots` 内；返回一层目录项 `entries[] = {name, path, type: 'file'|'dir', size, mtime}`，目录在前按名排序，默认最多 200 项（`limit` 可调，上限 500），超出置 `truncated:true`。`include_hidden` 默认 false（跳过 `.` 开头与 `.git`/`.agents` 等控制目录）。
+- `file.read`：按字节窗口读取，`max_bytes` 上限为 `limits.file_read_bytes`（默认 64 KiB），`offset` 从 0 开始；返回 `next_offset`（为空表示读完）、`truncated`。`encoding` 为 `utf-8`（可打印文本且无 NUL）或 `base64`（二进制/超长单行），控制端据此渲染或下载。`sha256` 为**整文件**摘要，用于控制端校验与缓存。
+- `file.write`：单次原子写入，原始内容上限 `limits.file_write_bytes`（默认 64 KiB）；`overwrite` 默认 false，目标已存在则返回 `file_exists`。写入走「临时文件 + rename」，失败不破坏原文件，成功后校验 `sha256`。
+- `file.upload.*`：分块上传，`begin` 声明目标路径、总大小与整文件 `sha256`（`size` 上限 `limits.file_max_bytes`，默认 8 MiB）；`chunk` 按 `seq` 从 0 递增、单块原始字节 ≤ `limits.file_chunk_bytes`（默认 48 KiB），重复 `seq` 幂等覆盖；`commit` 校验总字节数与 `sha256` 一致后原子落盘（临时目录 → 目标）。上传会话 10 分钟无进展自动失效。
+- 错误码：`policy_denied`（不在白名单/默认拒绝）、`not_found`、`is_a_directory`、`file_exists`、`payload_too_large`、`integrity_mismatch`、`upload_not_found`、`bad_request`。
+
+安全边界（实现方必须满足）：
+
+1. **默认拒绝**：`allowedRoots` 为空时所有 `file.*` 返回 `policy_denied`，不含任何隐式默认目录。
+2. **真实路径校验**：解析（含符号链接）后的绝对路径必须位于某个白名单根的 realpath 之内，禁止 `..` 越界与链接逃逸。
+3. **只读与写入分权**：`file.read`/`file.list` 与 `file.write` 使用不同 scope，配对时按需授予。
+4. **大小上限**：单次读取/写入/单块/整文件四层上限均由受控端本地强制，服务端只做信封大小校验（200 KB）。
+5. 每次文件操作写本地审计（路径、字节数、scope、控制端 id），不记录内容。
+
+> Lite 传输约束：邮箱单轮最多下发 16 条指令、单条信封 ≤ 200 KB，因此控制端按「begin → chunk×N → commit」批量入队，受控端在一次或多次心跳内按 FIFO 顺序执行；8 MiB 文件 ≈ 171 个块 ≈ 11 轮心跳（30s 间隔下最坏约 5 分钟），这与 Lite 的「无隧道」定位一致。文件名/内容不外泄：服务端只见密文与固定大小的信封。
 

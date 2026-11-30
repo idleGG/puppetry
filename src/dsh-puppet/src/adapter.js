@@ -1,5 +1,6 @@
 import { statfsSync } from 'node:fs'
 import { cpus, freemem, hostname, loadavg, platform, release, totalmem } from 'node:os'
+import { normalizeRoots, resolvePathInRoots } from './paths.js'
 
 /**
  * Host Adapter: the only module that knows DSH's session/workspace services.
@@ -238,16 +239,11 @@ export class DshAdapter {
   }
 
   assertAllowedPath(path) {
-    const roots = this.store.config.allowedRoots
-    if (!Array.isArray(roots) || roots.length === 0) return
-    const normalized = path.replace(/\\/gu, '/').toLowerCase()
-    const allowed = roots.some((root) => {
-      const candidate = String(root).replace(/\\/gu, '/').replace(/\/+$/u, '').toLowerCase()
-      return candidate.length > 0 && (normalized === candidate || normalized.startsWith(`${candidate}/`))
+    // 会话创建沿用「空白名单 = 不限制」的历史语义；文件能力则默认拒绝（见 files.js）。
+    resolvePathInRoots(path, normalizeRoots(this.store.config.allowedRoots), {
+      denyWhenEmpty: false,
+      allowMissing: true,
     })
-    if (!allowed) {
-      throw Object.assign(new Error(`path is outside allowedRoots: ${path}`), { code: 'policy_denied' })
-    }
   }
 
   async respondApproval() {

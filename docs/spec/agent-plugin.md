@@ -1,4 +1,4 @@
-﻿# 受控端（Agent）插件设计
+# 受控端（Agent）插件设计
 
 > 前置阅读：[server-design.md](./server-design.md)；完整顺序见 [README.md](./README.md)。
 
@@ -51,6 +51,15 @@ export interface PuppetAgentHost {
   capabilities(): Promise<HostCapabilities>;
   environment(): Promise<EnvironmentInfo>;
 
+  // 文件能力（白名单根目录内；实现方必须自行做 realpath 校验与大小上限）
+  listFiles(input: FileListInput): Promise<FileListPage>;
+  readFile(input: FileReadInput): Promise<FileReadResult>;
+  writeFile(input: FileWriteInput): Promise<FileWriteReceipt>;
+  beginUpload(input: UploadBeginInput): Promise<UploadHandle>;
+  appendUploadChunk(input: UploadChunkInput): Promise<UploadProgress>;
+  commitUpload(input: UploadCommitInput): Promise<FileWriteReceipt>;
+  abortUpload(input: UploadAbortInput): Promise<void>;
+
   createProject?(input: ProjectInput): Promise<ProjectInfo>;
   respondApproval?(askId: string, decision: ApprovalDecision): Promise<boolean>;
   respondQuestion?(askId: string, answers: AnswerMap): Promise<boolean>;
@@ -82,11 +91,20 @@ policy:
   allowed_controllers: [bd_...]        # 缺省=全部已绑定
   scopes: [presence, session.list, session.prompt, session.read]
   allowed_roots: ["D:/work", "D:/projects"]
+  files:
+    allow: true                        # 关闭后 file.* 一律 policy_denied
+    read_bytes: 65536                  # 单次 file.read 明文窗口
+    write_bytes: 65536                 # 单次 file.write 明文上限
+    chunk_bytes: 49152                 # file.upload.chunk 单块上限
+    max_bytes: 8388608                 # 单文件总大小上限
+    list_limit: 200                    # file.list 单次条目上限
   remote_approval: false               # 默认关闭：审批只在 PC 上做
   require_local_confirm: ["project.create", "danger-full-access"]
   max_commands_per_min: 20
   quiet_hours: "23:00-08:00"           # 静默期只读
 ```
+
+> `allowed_roots` 为空时文件能力默认拒绝（不提供隐式默认目录），与会话创建「空表示不限制」的语义不同——文件写入风险更高，采用失败即拒绝。
 
 审批语义（必须 fail-open 到本地，不能 fail-closed 卡死任务）：
 

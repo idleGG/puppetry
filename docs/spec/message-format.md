@@ -21,8 +21,15 @@ Content-Type: application/cbor            # Lite: application/json
   "ts": 1761782400000,
   "presence": "online",             // online | busy | dnd
   "version": { "agent": "0.1.0", "dsh": "0.2.1", "protocol": "1.0" },
-  "caps": ["mailbox", "tunnel", "sealed-meta", "approval", "project.create"],
-  "limits": { "max_cmd": 65536, "max_result": 262144, "max_streams": 64 },
+  "caps": ["mailbox", "tunnel", "sealed-meta", "approval", "project.create", "files"],
+  "limits": {
+    "max_cmd": 65536, "max_result": 262144, "max_streams": 64,
+    "file_read_bytes": 65536,     // file.read 单次明文窗口上限
+    "file_write_bytes": 65536,    // file.write 单次写入上限
+    "file_chunk_bytes": 49152,    // file.upload.chunk 单块原始字节上限
+    "file_max_bytes": 8388608,    // 单文件上传/读取总大小上限
+    "file_list_limit": 200        // file.list 单次返回条目上限
+  },
   "models": {                          // 受控端可用模型，按 provider 分组（明文，同 caps/limits 非敏感）
     "default": { "provider": "deepseek", "model": "deepseek-chat" },
     "groups": [
@@ -154,6 +161,27 @@ CREATED ──submit──▶ QUEUED ──deliver──▶ DELIVERED ──ack�
 > 这不违反「简单操作不必建立持续性长连接」：长轮询仍是请求-响应，服务端不维护 per-connection 会话状态；只是把「等待」放在一次 HTTP 请求里。
 
 **Lite 不提供长轮询**：`features.long_poll=false`，Agent 按 `heartbeat.min_ms/max_ms` 固定间隔发心跳；控制端提交指令后按 1s → 2s → 5s → 10s 退避拉取结果，前台时最长 30s 放弃并提示「已排队，稍后通知」。这让单次请求的执行时间保持在共享主机允许的范围内。
+
+### 1.6 文件传输（Lite 分块，指令族见 [field-dictionary.md](./field-dictionary.md) §8）
+
+```
+Controller                                   Agent
+   │ file.upload.begin {path,size,sha256}  ──▶ 建上传会话（临时文件）
+   │◀─ {upload_id, chunk_size}                 │
+   │ file.upload.chunk {upload_id,seq,data} ──▶ 追加/覆盖第 seq 块（幂等）
+   │ file.upload.commit {upload_id}         ──▶ 校验总长与 sha256 → 原子 rename
+   │◀─ {path,size,sha256}                      │
+```
+
+规则：
+
+- **顺序**：同一 binding 内 FIFO；控制端一次性把 `begin` + 全部 `chunk` + `commit` 入队（单轮最多 16 条，超出由后续心跳继续），Agent 逐条执行，因此 `commit` 永远在末尾。
+- **块大小**：`chunk` 原始字节 ≤ `limits.file_chunk_bytes`（默认 48 KiB，base64 后约 64 KiB），信封远低于 200 KB 上限。
+- **幂等与重试**：`(upload_id, seq)` 重复投递覆盖同一块；丢失的块由控制端补发，不改变其它块。
+- **完整性**：`commit` 校验累计字节数与整文件 `sha256`，任一不符返回 `integrity_mismatch` 且不覆盖原文件；校验通过才原子替换。
+- **超时**：上传会话 10 分钟无进展自动失效（`upload_not_found`），临时文件清理；`file.upload.abort` 可提前终止。
+- **读取分页**：`file.read` 返回 `next_offset`，控制端按窗口循环读取大文件（单窗口 ≤ `limits.file_read_bytes`），避免单条结果超出 200 KB。
+- **能力协商**：`caps` 含 `files` 且配对 scope 含 `file.read`/`file.write` 时控制端才展示文件面板；缺失时整体隐藏，不影响会话功能。
 
 ## 2. 数据面协议（按需隧道）
 

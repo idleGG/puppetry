@@ -1,6 +1,7 @@
 import { freemem, loadavg, totalmem } from 'node:os'
 import { authHeader, openCommandEnvelope, sealResultEnvelope } from './protocol.js'
 import { PairingManager } from './pairing.js'
+import { FileService } from './files.js'
 import { sealSymmetric } from './crypto/hpke.js'
 import {
   PROTOCOL_VERSION,
@@ -77,6 +78,11 @@ export class RemoteAgent {
     this.kickRequested = false
     this.kickResolve = null
     this.pairing = new PairingManager({ store, agent: this, log })
+    this.files = new FileService({
+      getConfig: () => this.store.config,
+      log,
+      audit: (action, meta) => this.store.audit(action, meta),
+    })
   }
 
   get config() {
@@ -378,8 +384,17 @@ export class RemoteAgent {
       ts: Date.now(),
       presence: 'online',
       version: { agent: PLUGIN_VERSION, dsh: process.env.DSH_VERSION ?? '0.2.x', protocol: PROTOCOL_VERSION },
-      caps: ['mailbox', 'snapshot', 'sig-v1', 'keep-awake', 'models'],
-      limits: { max_cmd: 65536, max_result: 65536, max_streams: 0 },
+      caps: ['mailbox', 'snapshot', 'sig-v1', 'keep-awake', 'models', 'files'],
+      limits: {
+        max_cmd: 65536,
+        max_result: 65536,
+        max_streams: 0,
+        file_read_bytes: this.files.limits.readBytes,
+        file_write_bytes: this.files.limits.writeBytes,
+        file_chunk_bytes: this.files.limits.chunkBytes,
+        file_max_bytes: this.files.limits.maxBytes,
+        file_list_limit: this.files.limits.listLimit,
+      },
       models: await this.modelList(),
       digest: {
         epoch: this.digest.epoch,
@@ -514,6 +529,60 @@ export class RemoteAgent {
         }
         case 'env.info':
           return { ok: true, data: this.adapter.environment() }
+        case 'file.list':
+          return {
+            ok: true,
+            data: this.files.list({
+              path: payload.path,
+              includeHidden: payload.include_hidden,
+              limit: payload.limit,
+            }),
+          }
+        case 'file.read':
+          return {
+            ok: true,
+            data: this.files.read({
+              path: payload.path,
+              offset: payload.offset,
+              maxBytes: payload.max_bytes,
+            }),
+          }
+        case 'file.write':
+          return {
+            ok: true,
+            data: this.files.write({
+              path: payload.path,
+              data: payload.data,
+              encoding: payload.encoding,
+              overwrite: payload.overwrite,
+            }),
+          }
+        case 'file.mkdir':
+          return { ok: true, data: this.files.mkdir({ path: payload.path }) }
+        case 'file.upload.begin':
+          return {
+            ok: true,
+            data: this.files.begin({
+              path: payload.path,
+              size: payload.size,
+              sha256: payload.sha256,
+              overwrite: payload.overwrite,
+            }),
+          }
+        case 'file.upload.chunk':
+          return {
+            ok: true,
+            data: this.files.chunk({
+              uploadId: payload.upload_id,
+              seq: payload.seq,
+              data: payload.data,
+              encoding: payload.encoding,
+            }),
+          }
+        case 'file.upload.commit':
+          return { ok: true, data: this.files.commit({ uploadId: payload.upload_id }) }
+        case 'file.upload.abort':
+          return { ok: true, data: this.files.abort({ uploadId: payload.upload_id }) }
         case 'approval.respond':
           return { ok: true, data: await this.adapter.respondApproval(payload) }
         case 'question.respond':
