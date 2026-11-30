@@ -1,4 +1,4 @@
-import { after, before, describe, it } from 'node:test'
+﻿import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -116,7 +116,7 @@ describe('file service', () => {
       config: {
         allowRemoteFiles: true,
         allowedRoots: [root],
-        files: { readBytes: 1024, writeBytes: 1024, chunkBytes: 4096, maxBytes: 8388608, listLimit: 50 },
+        files: { previewBytes: 1024, writeBytes: 2048, chunkBytes: 4096, maxBytes: 8388608, listLimit: 50 },
       },
       now: () => clock.value,
     })
@@ -220,7 +220,7 @@ describe('file service', () => {
 
   it('enforces the single-write size limit', () => {
     assert.throws(
-      () => service.write({ path: join(root, 'docs', 'too-big.md'), data: 'x'.repeat(1500) }),
+      () => service.write({ path: join(root, 'docs', 'too-big.md'), data: 'x'.repeat(3000) }),
       (error) => error.code === 'payload_too_large',
     )
   })
@@ -329,8 +329,8 @@ describe('file service', () => {
   })
 
   it('clamps invalid configured limits to safe defaults or bounds', () => {
-    const limits = resolveFileLimits({ files: { readBytes: 10, writeBytes: 999999, chunkBytes: -1 } })
-    assert.equal(limits.readBytes, 1024)
+    const limits = resolveFileLimits({ files: { previewBytes: 10, writeBytes: 999999, chunkBytes: -1 } })
+    assert.equal(limits.previewBytes, 1024)
     assert.equal(limits.writeBytes, 262144)
     assert.equal(limits.chunkBytes, 4096)
     assert.equal(limits.maxBytes, 8388608)

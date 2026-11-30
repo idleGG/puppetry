@@ -27,8 +27,8 @@ import { basename, dirname, join } from 'node:path'
 import { displayPath, normalizeRoots, resolvePathInRoots } from './paths.js'
 
 const DEFAULT_LIMITS = {
-  readBytes: 65536,
-  writeBytes: 65536,
+  previewBytes: 16384,
+  writeBytes: 16384,
   chunkBytes: 49152,
   maxBytes: 8388608,
   listLimit: 200,
@@ -58,7 +58,8 @@ function sha256(buf) {
 export function resolveFileLimits(config) {
   const source = (config && config.files) || {}
   return {
-    readBytes: clampInt(source.readBytes, 1024, 262144, DEFAULT_LIMITS.readBytes),
+    // previewBytes 为 file.read 的预览窗口；兼容旧配置键 readBytes。
+    previewBytes: clampInt(source.previewBytes !== undefined ? source.previewBytes : source.readBytes, 1024, 262144, DEFAULT_LIMITS.previewBytes),
     writeBytes: clampInt(source.writeBytes, 1024, 262144, DEFAULT_LIMITS.writeBytes),
     chunkBytes: clampInt(source.chunkBytes, 4096, 131072, DEFAULT_LIMITS.chunkBytes),
     maxBytes: clampInt(source.maxBytes, 65536, 67108864, DEFAULT_LIMITS.maxBytes),
@@ -207,7 +208,7 @@ export class FileService {
       throw fail('payload_too_large', `file exceeds max_bytes (${limits.maxBytes})`)
     }
     const offset = clampInt(input.offset, 0, stat.size, 0)
-    const maxBytes = clampInt(input.maxBytes, 1, limits.readBytes, limits.readBytes)
+    const maxBytes = clampInt(input.maxBytes, 1, limits.previewBytes, limits.previewBytes)
     const length = Math.max(0, Math.min(maxBytes, stat.size - offset))
 
     let buf = Buffer.alloc(length)
@@ -250,7 +251,32 @@ export class FileService {
     }
   }
 
-  /** 单次原子写入（默认上限 64 KiB）。 */
+  /** 读取整文件（供下载传输使用）；超过 maxBytes 直接拒绝，不截断。 */
+  readAll(input = {}) {
+    const target = this.guard(input.path)
+    let stat
+    try {
+      stat = statSync(target)
+    } catch {
+      throw fail('not_found', `not found: ${input.path}`)
+    }
+    if (stat.isDirectory()) throw fail('is_a_directory', `${displayPath(target)} is a directory`)
+    const limits = this.limits
+    if (stat.size > limits.maxBytes) {
+      throw fail('payload_too_large', `file exceeds max_bytes (${limits.maxBytes})`)
+    }
+    const buffer = readFileSync(target)
+    this.audit('file-download-read', { path: displayPath(target), bytes: buffer.length })
+    return {
+      path: displayPath(target),
+      size: buffer.length,
+      mtime: stat.mtime.toISOString(),
+      sha256: sha256(buffer),
+      buffer,
+    }
+  }
+
+  /** 单次原子写入（默认上限 16 KiB）。 */
   write(input = {}) {
     const limits = this.limits
     const target = this.guard(input.path, { allowMissing: true })
@@ -298,7 +324,10 @@ export class FileService {
     if (existsSync(target) && !overwrite) throw fail('file_exists', `${displayPath(target)} already exists`)
 
     this.sweepUploads()
-    const uploadId = `up_${randomUUID().replace(/-/gu, '').slice(0, 24)}`
+    const requestedId = String(input.uploadId || '').trim()
+    const uploadId = requestedId || `up_${randomUUID().replace(/-/gu, '').slice(0, 24)}`
+    if (!/^[A-Za-z0-9_-]{8,64}$/u.test(uploadId)) throw fail('bad_request', 'invalid upload id')
+    if (this.uploads.has(uploadId)) throw fail('conflict', 'upload id already in progress')
     const tmpPath = join(dirname(target), `.${basename(target)}.part-${uploadId}`)
     const fd = openSync(tmpPath, 'w+')
     const record = {

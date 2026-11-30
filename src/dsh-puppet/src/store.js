@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+﻿import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { generateIdentity } from './keys.js'
@@ -33,8 +33,8 @@ export function defaultConfig() {
     allowRemoteProjectCreate: false,
     allowRemoteFiles: true,
     files: {
-      readBytes: 65536,
-      writeBytes: 65536,
+      previewBytes: 16384,
+      writeBytes: 16384,
       chunkBytes: 49152,
       maxBytes: 8388608,
       listLimit: 200,
@@ -96,7 +96,7 @@ export function validateConfigPatch(patch, current) {
     const source = patch.files || {}
     const current = next.files || {}
     const limits = {}
-    for (const key of ['readBytes', 'writeBytes', 'chunkBytes', 'maxBytes', 'listLimit']) {
+    for (const key of ['previewBytes', 'writeBytes', 'chunkBytes', 'maxBytes', 'listLimit']) {
       if (source[key] === undefined) continue
       const value = Number(source[key])
       if (!Number.isFinite(value) || value <= 0) throw new Error(`files.${key} must be a positive number`)

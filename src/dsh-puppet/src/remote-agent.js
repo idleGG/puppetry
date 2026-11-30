@@ -2,6 +2,7 @@ import { freemem, loadavg, totalmem } from 'node:os'
 import { authHeader, openCommandEnvelope, sealResultEnvelope } from './protocol.js'
 import { PairingManager } from './pairing.js'
 import { FileService } from './files.js'
+import { TransferManager } from './transfers.js'
 import { sealSymmetric } from './crypto/hpke.js'
 import {
   PROTOCOL_VERSION,
@@ -83,6 +84,7 @@ export class RemoteAgent {
       log,
       audit: (action, meta) => this.store.audit(action, meta),
     })
+    this.transfers = new TransferManager({ agent: this, files: this.files, store, log })
   }
 
   get config() {
@@ -235,6 +237,12 @@ export class RemoteAgent {
       await this.uploadDigest()
       const response = await this.heartbeat()
       await this.processCommands(response.commands ?? [])
+      // 文件数据面：心跳只给待办元数据，字节在 /v1/transfers 上搬运（不阻塞心跳）。
+      if (Array.isArray(response.transfers) && response.transfers.length > 0) {
+        this.transfers.consume(response.transfers).catch((error) => {
+          this.log.warn(`[dsh-puppet] transfer consumption failed: ${error.message}`)
+        })
+      }
       const processedPairings = await this.pairing.handleInvitations(response.pairings ?? [])
       if (processedPairings > 0) this.kickRequested = true
       const revoked = response.bindings?.revoked
@@ -397,7 +405,8 @@ export class RemoteAgent {
         max_cmd: 65536,
         max_result: 65536,
         max_streams: 0,
-        file_read_bytes: this.files.limits.readBytes,
+        file_plane: true,
+        file_preview_bytes: this.files.limits.previewBytes,
         file_write_bytes: this.files.limits.writeBytes,
         file_chunk_bytes: this.files.limits.chunkBytes,
         file_max_bytes: this.files.limits.maxBytes,
@@ -472,7 +481,7 @@ export class RemoteAgent {
         this.acks.push({ command_id: commandId, state: 'done' })
         continue
       }
-      const result = await this.execute(opened.payload, envelope, commandId)
+      const result = await this.execute(opened.payload, envelope, commandId, binding)
       const state = result.ok ? 'done' : 'error'
       const sealed = sealResultEnvelope({
         identity: this.identity,
@@ -496,7 +505,7 @@ export class RemoteAgent {
     }
   }
 
-  async execute(payload, envelope, commandId) {
+  async execute(payload, envelope, commandId, binding) {
     const type = payload?.type
     try {
       switch (type) {
@@ -567,30 +576,21 @@ export class RemoteAgent {
           }
         case 'file.mkdir':
           return { ok: true, data: this.files.mkdir({ path: payload.path }) }
-        case 'file.upload.begin':
-          return {
-            ok: true,
-            data: this.files.begin({
-              path: payload.path,
-              size: payload.size,
-              sha256: payload.sha256,
-              overwrite: payload.overwrite,
-            }),
-          }
-        case 'file.upload.chunk':
-          return {
-            ok: true,
-            data: this.files.chunk({
-              uploadId: payload.upload_id,
-              seq: payload.seq,
-              data: payload.data,
-              encoding: payload.encoding,
-            }),
-          }
-        case 'file.upload.commit':
-          return { ok: true, data: this.files.commit({ uploadId: payload.upload_id }) }
-        case 'file.upload.abort':
-          return { ok: true, data: this.files.abort({ uploadId: payload.upload_id }) }
+        case 'file.upload': {
+          // 只建立本地上传会话并返回 id；字节走 /v1/transfers（控制端以该 id 作为 transfer_id）。
+          const data = this.files.begin({
+            path: payload.path,
+            size: payload.size,
+            sha256: payload.sha256,
+            overwrite: payload.overwrite,
+          })
+          this.kick()
+          return { ok: true, data }
+        }
+        case 'file.download': {
+          const data = await this.transfers.produceDownload({ binding, path: payload.path })
+          return { ok: true, data }
+        }
         case 'approval.respond':
           return { ok: true, data: await this.adapter.respondApproval(payload) }
         case 'question.respond':
