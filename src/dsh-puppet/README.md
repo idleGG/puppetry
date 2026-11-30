@@ -231,6 +231,7 @@ node --test test/*.test.js
 
 - 没有 WebSocket 隧道；`session.snapshot` 走心跳邮箱，延迟等于心跳间隔（15–30s），不是真正的流。
 - 文件能力走心跳邮箱：单轮最多 16 条指令，8 MiB 文件约 171 块 ≈ 11 轮心跳（30s 间隔下最坏约 5 分钟）；大文件仍需 L2 隧道。
+- 文件权限只到「受控端」一级：`allowRemoteFiles` + `allowedRoots` 对所有已绑定控制端一致生效，逐指令 scope 强制属于后续加固项。
 - 模型列表依赖 DSH 宿主的 `llm` registry；宿主未注入时安全降级为空列表（控制端不显示模型选择，不影响心跳与其它指令）。
 - 没有远端审批/提问应答；审批仍在 PC 本地完成。
 - 没有客户端设置侧边栏；入口是 `/puppet-settings` 和书签 URL。
