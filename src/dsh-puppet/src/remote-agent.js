@@ -384,7 +384,15 @@ export class RemoteAgent {
       ts: Date.now(),
       presence: 'online',
       version: { agent: PLUGIN_VERSION, dsh: process.env.DSH_VERSION ?? '0.2.x', protocol: PROTOCOL_VERSION },
-      caps: ['mailbox', 'snapshot', 'sig-v1', 'keep-awake', 'models', 'files'],
+      caps: [
+        'mailbox',
+        'snapshot',
+        'sig-v1',
+        'keep-awake',
+        'models',
+        // 只有「开启了文件能力且配置了白名单」时才对外宣告，避免控制端出现打不开的文件页签。
+        ...(this.files.enabled && this.files.roots.length > 0 ? ['files'] : []),
+      ],
       limits: {
         max_cmd: 65536,
         max_result: 65536,
