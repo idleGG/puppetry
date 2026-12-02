@@ -1,4 +1,4 @@
-﻿import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { generateIdentity } from './keys.js'
@@ -190,6 +190,16 @@ export class Store {
 
   saveState() {
     atomicWriteJson(this.statePath, this.state)
+  }
+
+  /** 读取辅助状态文件（schedules.json / triggers.json / tasks.json）。 */
+  readExtra(name, fallback) {
+    return readJson(join(this.root, `${name}.json`), fallback)
+  }
+
+  /** 写入辅助状态文件（原子写，0600）。 */
+  writeExtra(name, value) {
+    atomicWriteJson(join(this.root, `${name}.json`), value)
   }
 
   addBinding(record) {

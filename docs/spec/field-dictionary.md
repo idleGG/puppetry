@@ -246,27 +246,35 @@ SQLite 注意：开启 WAL、`busy_timeout=5000`，写事务用 `BEGIN IMMEDIATE
 
 > **Lite 允许的指令子集**：`agent.ping`、`session.prompt`、`session.cancel`、`session.rename`、`session.archive`、`approval.respond`、`question.respond`、`session.create`、`session.snapshot`、`env.info`、`file.list`、`file.read`、`file.write`、`file.mkdir`、`file.upload.*`；`project.create` 需 PC 本地确认且默认关闭。`session.snapshot` 用于 gap 恢复/全量补偿；Lite 的流式主路径是**快照上传 + 增量拉取**（[server-design.md](./server-design.md)），不是指令轮询。
 
-## 7. 任务生命周期 / 调度 / 触发（潜在功能设计）
+## 7. 任务生命周期 / 调度 / 触发 / 记忆（L1 降级实现）
 
-> 以下为**规划中的指令层**（v2），当前 L1/Lite 参考实现未包含；先冻结线协议语义，供后续实现。任务（task）承载一次可观察进度/产物的长时间执行；调度（schedule）在受控端本地按 cron 规则触发；触发器（trigger）由事件或手动触发一次执行。
+> 本指令层已在 L1/Lite 参考实现（dsh-puppet 插件）中落地，但**效果按「降级」实现**：
+> 任务只有粗粒度状态（无逐段进度与产物流水）、调度最小粒度 1 分钟且错过不补跑、
+> 触发器支持手动与「任务完成」两类、记忆检索只在摘要窗口内做子串匹配。
+> 全部复用 `session.prompt` 的 HPKE Auth 信封与 `ctr/exp/mid` 可靠性语义。
 
 | `type` | 明文载荷 | 结果 | scope |
 | --- | --- | --- | --- |
 | `task.list` | `{status?, limit?}` | `{tasks[]}` | `task.read` |
 | `task.get` | `{task_id}` | `{task}` | `task.read` |
 | `task.cancel` | `{task_id}` | `{cancelled}` | `task.write` |
-| `task.result` | `{task_id, since?}` | `{status, progress, products[]}` | `task.read` |
+| `task.result` | `{task_id, since?}` | `{status, progress:null, products:[]}` | `task.read` |
 | `schedule.list` | `{}` | `{schedules[]}` | `schedule.read` |
-| `schedule.create` | `{cron, task, enabled?}` | `{schedule_id}` | `schedule.write` |
-| `schedule.update` | `{schedule_id, cron?, task?, enabled?}` | `{}` | `schedule.write` |
-| `schedule.delete` | `{schedule_id}` | `{}` | `schedule.write` |
-| `trigger.fire` | `{trigger_id, params?}` | `{run_id}` | `trigger.write` |
-| `trigger.status` | `{trigger_id}` | `{enabled, last_run, next_run}` | `trigger.read` |
+| `schedule.create` | `{cron, session_id, text, enabled?}` | `{schedule_id, ...}` | `schedule.write` |
+| `schedule.update` | `{schedule_id, cron?, session_id?, text?, enabled?}` | `{}` | `schedule.write` |
+| `schedule.delete` | `{schedule_id}` | `{removed}` | `schedule.write` |
+| `trigger.create` | `{on, session_id, text, enabled?}` | `{trigger_id, ...}` | `trigger.write` |
+| `trigger.delete` | `{trigger_id}` | `{removed}` | `trigger.write` |
+| `trigger.fire` | `{trigger_id}` | `{fired, task_id?}` | `trigger.write` |
+| `trigger.status` | `{trigger_id}` | `{enabled, last_run, next_run:null}` | `trigger.read` |
+| `memory.search` | `{query, limit?}` | `{query, matches[]}` | `memory.read` |
 
-- **任务生命周期**：`created → queued → running → done / error / cancelled`；`task.result` 轮询进度与产物（产物引用 `product_ref`，大产物走附件分块）。
-- **调度器**：`schedule.*` 的 `cron` 为 5 段 cron 表达式（受控端本地时区）；调度执行结果以任务形式体现（`schedule.create` 的 `task` 即任务定义模板）。
-- **触发器**：`trigger.fire` 手动触发一次；事件触发（如「任务完成」「收到指令」）作为后续扩展，事件类型在 `capabilities` 中协商。
-- 全部复用 `session.prompt` 的 HPKE Auth 信封与 `ctr/exp/mid` 可靠性语义；scope 需在配对时显式授予（默认不含 `task.*` / `schedule.*` / `trigger.*`）。
+- **任务生命周期**：`queued → running → done / error / cancelled`。状态来源：受控端对会话 `running` 标志的同步（`prompt` 提交即建任务，会话由运行变空闲即 `done`）。`task.result` 只返回粗粒度 `status`（降级：无进度百分比、无产物）。
+- **调度器**：`cron` 为 5 段表达式（分 时 日 月 周），受控端本地时区；在心跳 tick 内检查（默认 30s，最多晚 30s 触发）；**错过不补跑**（PC 睡眠期间的调度直接跳过，仅记录 `last_run_minute`）。
+- **触发器**：`on='manual'` 由 `trigger.fire` 手动触发；`on='task.done'` 在任务完成时链式执行（受控端防递归：触发器产生的任务不再触发 `task.done`）。
+- **跨会话记忆**：`memory.search` 只在「最近一次会话摘要窗口」（n 个会话 × m 条消息，默认 10×20）内做大小写不敏感子串匹配，结果按会话更新时间排序、命中片段 ≤240 字符；更早历史不可见（降级）。
+- **摘要携带**：任务/调度/触发器摘要随密封摘要（digest）一并下发（`tasks` / `schedules` / `triggers` 字段），控制端无需为「读」单独发指令；`caps` 含 `automation` 时控制端展示自动化页签。
+- **降级「实时交互流/实时对话」**：Lite 无隧道，不提供逐 token 流式。提交是**一次性**的：控制端 `session.prompt`（或 `schedule.*` / `trigger.*` 自动投递）→ 受控端受理即回 `accepted`，任务进入 `queued`；随后控制端通过摘要轮询看到 `running → done` 的状态变化，界面在等待期间显示「排队中… → 运行中… → 已完成」。产物以整段消息在一次摘要更新中到达（非平滑），符合「无隧道」定位。
 
 ## 8. 项目文件（控制指令 + 文件数据面）
 

@@ -3,6 +3,9 @@ import { authHeader, openCommandEnvelope, sealResultEnvelope } from './protocol.
 import { PairingManager } from './pairing.js'
 import { FileService } from './files.js'
 import { TransferManager } from './transfers.js'
+import { TaskRegistry } from './tasks.js'
+import { ScheduleStore, TriggerStore } from './automation.js'
+import { searchMemory } from './memory.js'
 import { sealSymmetric } from './crypto/hpke.js'
 import {
   PROTOCOL_VERSION,
@@ -85,6 +88,11 @@ export class RemoteAgent {
       audit: (action, meta) => this.store.audit(action, meta),
     })
     this.transfers = new TransferManager({ agent: this, files: this.files, store, log })
+    this.tasks = new TaskRegistry({ store, log })
+    this.memoryRows = []
+    const runAutomation = (input) => this.runAutomationTask(input)
+    this.schedules = new ScheduleStore({ store, run: runAutomation, log })
+    this.triggers = new TriggerStore({ store, run: runAutomation, log })
   }
 
   get config() {
@@ -245,6 +253,19 @@ export class RemoteAgent {
       }
       const processedPairings = await this.pairing.handleInvitations(response.pairings ?? [])
       if (processedPairings > 0) this.kickRequested = true
+      // 调度与任务状态同步（本地执行，服务端没有定时器）。
+      try {
+        const fired = await this.schedules.tick()
+        if (fired.length > 0) this.kickRequested = true
+        const sessionsNow = await this.adapter.listSessions()
+        const completed = this.tasks.sync(sessionsNow)
+        for (const task of completed) {
+          await this.triggers.onTaskDone(task)
+        }
+        if (completed.length > 0) this.kickRequested = true
+      } catch (error) {
+        this.log.warn(`[dsh-puppet] automation tick failed: ${error.message}`)
+      }
       const revoked = response.bindings?.revoked
       if (Array.isArray(revoked)) {
         for (const bindingId of revoked) {
@@ -304,6 +325,7 @@ export class RemoteAgent {
             id: session.id,
             title: session.title,
             running: session.running,
+            state: session.running ? 'running' : 'idle',
             updatedAt: session.updatedAt,
             origin: session.origin,
             parentId: session.parentId,
@@ -321,6 +343,7 @@ export class RemoteAgent {
       sessionRows = window.map((session) => ({
         id: session.id,
         running: session.running,
+        state: session.running ? 'running' : 'idle',
         updatedAt: session.updatedAt,
         origin: session.origin,
         parentId: session.parentId,
@@ -328,7 +351,46 @@ export class RemoteAgent {
       }))
     }
 
-    const payload = { mode: sealed ? 'sealed' : 'summary', epoch, sessions: sessionRows }
+    // 记忆检索的语料 = 本次摘要窗口（最近 n 个会话 × m 条消息），不落盘、不做索引。
+    this.memoryRows = []
+    for (const row of sessionRows) {
+      for (const message of row.messages || []) {
+        this.memoryRows.push({
+          session_id: row.id,
+          title: row.title || '',
+          updatedAt: row.updatedAt,
+          role: message.role || '',
+          text: String(message.text ?? ''),
+        })
+      }
+    }
+
+    // 任务 / 调度 / 触发器摘要随摘要下发（控制端无需为「读」付一次指令往返）。
+    const scheduleSummary = this.schedules.list().slice(0, 20).map((item) => ({
+      schedule_id: item.schedule_id,
+      cron: item.cron,
+      session_id: item.session_id,
+      text: String(item.text).slice(0, 120),
+      enabled: item.enabled,
+      last_run_minute: item.last_run_minute,
+    }))
+    const triggerSummary = this.triggers.list().slice(0, 20).map((item) => ({
+      trigger_id: item.trigger_id,
+      on: item.on,
+      session_id: item.session_id,
+      text: String(item.text).slice(0, 120),
+      enabled: item.enabled,
+      last_fired_at: item.last_fired_at,
+    }))
+
+    const payload = {
+      mode: sealed ? 'sealed' : 'summary',
+      epoch,
+      sessions: sessionRows,
+      tasks: this.tasks.summary(20),
+      schedules: scheduleSummary,
+      triggers: triggerSummary,
+    }
     const plain = Buffer.from(JSON.stringify(payload), 'utf8')
     const hash = sha256Hex(plain)
 
@@ -398,6 +460,7 @@ export class RemoteAgent {
         'sig-v1',
         'keep-awake',
         'models',
+        'automation',
         // 只有「开启了文件能力且配置了白名单」时才对外宣告，避免控制端出现打不开的文件页签。
         ...(this.files.enabled && this.files.roots.length > 0 ? ['files'] : []),
       ],
@@ -512,13 +575,25 @@ export class RemoteAgent {
         case 'agent.ping':
           return { ok: true, data: { pong: Date.now(), agent_time: new Date().toISOString() } }
         case 'session.prompt': {
-          const data = await this.adapter.prompt({
+          const text = String(payload.text ?? '')
+          const task = this.tasks.create({
             sessionId: String(payload.session_id ?? ''),
-            text: String(payload.text ?? ''),
-            commandId,
-            model: payload.model,
+            title: text.slice(0, 60),
+            kind: 'prompt',
           })
-          return { ok: true, data }
+          try {
+            const data = await this.adapter.prompt({
+              sessionId: String(payload.session_id ?? ''),
+              text,
+              commandId,
+              model: payload.model,
+            })
+            this.tasks.markRunning(task.task_id)
+            return { ok: true, data: { ...data, task_id: task.task_id } }
+          } catch (error) {
+            this.tasks.finish(task.task_id, 'error')
+            throw error
+          }
         }
         case 'session.cancel': {
           const data = await this.adapter.cancel(String(payload.session_id ?? ''))
@@ -595,6 +670,85 @@ export class RemoteAgent {
           return { ok: true, data: await this.adapter.respondApproval(payload) }
         case 'question.respond':
           return { ok: true, data: await this.adapter.respondQuestion(payload) }
+        case 'task.cancel': {
+          const task = this.tasks.get(String(payload.task_id ?? ''))
+          if (!task) throw Object.assign(new Error('task not found'), { code: 'not_found' })
+          await this.adapter.cancel(task.session_id)
+          this.tasks.cancel(task.task_id)
+          return { ok: true, data: { cancelled: true } }
+        }
+        case 'task.list':
+          return {
+            ok: true,
+            data: {
+              tasks: this.tasks.list(Number(payload.limit) || 20).map((task) => ({
+                task_id: task.task_id,
+                session_id: task.session_id,
+                title: task.title,
+                kind: task.kind,
+                state: task.state,
+                created_at: task.created_at,
+                updated_at: task.updated_at,
+              })),
+            },
+          }
+        case 'task.get': {
+          const task = this.tasks.get(String(payload.task_id ?? ''))
+          if (!task) throw Object.assign(new Error('task not found'), { code: 'not_found' })
+          return { ok: true, data: { task } }
+        }
+        case 'task.result': {
+          const task = this.tasks.get(String(payload.task_id ?? ''))
+          if (!task) throw Object.assign(new Error('task not found'), { code: 'not_found' })
+          // L1 降级：没有逐段进度与产物流水，只返回粗粒度状态。
+          return { ok: true, data: { status: task.state, progress: null, products: [] } }
+        }
+        case 'schedule.list':
+          return { ok: true, data: { schedules: this.schedules.list() } }
+        case 'schedule.create':
+          return {
+            ok: true,
+            data: this.schedules.create({
+              cron: payload.cron,
+              session_id: payload.session_id,
+              text: payload.text,
+              enabled: payload.enabled,
+            }),
+          }
+        case 'schedule.update':
+          return { ok: true, data: this.schedules.update(payload) }
+        case 'schedule.delete':
+          return { ok: true, data: this.schedules.remove(payload.schedule_id) }
+        case 'trigger.create':
+          return {
+            ok: true,
+            data: this.triggers.create({
+              on: payload.on,
+              session_id: payload.session_id,
+              text: payload.text,
+              enabled: payload.enabled,
+            }),
+          }
+        case 'trigger.delete':
+          return { ok: true, data: this.triggers.remove(payload.trigger_id) }
+        case 'trigger.status': {
+          const item = this.triggers.list().find((entry) => entry.trigger_id === String(payload.trigger_id ?? ''))
+          if (!item) throw Object.assign(new Error('trigger not found'), { code: 'not_found' })
+          return {
+            ok: true,
+            data: { enabled: item.enabled, last_run: item.last_fired_at, next_run: null },
+          }
+        }
+        case 'trigger.fire':
+          return { ok: true, data: await this.triggers.fire(payload.trigger_id) }
+        case 'memory.search':
+          return {
+            ok: true,
+            data: {
+              query: String(payload.query ?? ''),
+              matches: searchMemory(this.memoryRows, payload.query, Number(payload.limit) || 20),
+            },
+          }
         default:
           return { ok: false, error: { code: 'unsupported', message: `unknown command type: ${String(type)}` } }
       }
@@ -615,6 +769,24 @@ export class RemoteAgent {
       envelope: b64u(JSON.stringify(envelope)),
     })
     this.acks.push({ command_id: commandId, state })
+  }
+
+  /** 调度/触发器的统一执行入口：登记任务并投递 prompt。 */
+  async runAutomationTask({ sessionId, text, kind, title }) {
+    const target = String(sessionId || '').trim()
+    if (target === '') throw Object.assign(new Error('session_id is required'), { code: 'bad_request' })
+    const body = String(text ?? '').trim()
+    if (body === '') throw Object.assign(new Error('text is required'), { code: 'bad_request' })
+    const task = this.tasks.create({ sessionId: target, title: title || body.slice(0, 60), kind })
+    try {
+      await this.adapter.prompt({ sessionId: target, text: body, commandId: `auto_${task.task_id}` })
+      this.tasks.markRunning(task.task_id)
+      this.kick()
+      return task
+    } catch (error) {
+      this.tasks.finish(task.task_id, 'error')
+      throw error
+    }
   }
 
   async createPairing() {

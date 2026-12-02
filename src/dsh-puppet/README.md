@@ -142,8 +142,20 @@ dsh plugin --profile desktop add dsh-puppet
 - `session.snapshot`（Lite 的流式降级）
 - `env.info`
 - `approval.respond` / `question.respond`（v0.2 返回 `unsupported`，待接入审批瀑布）
+- 任务 / 调度 / 触发器 / 记忆（`caps` 含 `automation`）：`task.list` / `task.get` / `task.cancel` / `task.result`、`schedule.list/create/update/delete`、`trigger.create/delete/fire/status`、`memory.search`（L1 降级，见下）
 
 每个指令结果都会用 Agent 的 X25519 私钥 + 控制端公钥做 HPKE Auth 加密，并回传 `POST /v1/commands/{id}/result`。
+
+## 自动化（任务 / 调度 / 触发器 / 记忆，L1 降级）
+
+`caps` 含 `automation` 时，控制端显示「自动化」页签；任务/调度/触发器摘要随密封摘要下发，控制端直接展示，无需单独指令。
+
+- **任务**：每次 `session.prompt`、调度、触发器的执行都会登记为任务；状态 `queued → running → done / error / cancelled`，来源是会话 `running` 标志的同步（无逐段进度/产物）。摘要里带 `tasks`（最多 50 条）。
+- **调度**：受控端本地 5 段 cron（分 时 日 月 周），在心跳 tick 内检查（默认 30s 精度）；**错过不补跑**，睡眠期间的调度直接跳过。持久化在 `~/.dsh/puppet/schedules.json`。
+- **触发器**：`on='task.done'` 在任务完成后链式执行、`on='manual'` 由控制端手动触发；触发器产生的任务不再触发 `task.done`（防递归）。持久化在 `triggers.json`。
+- **跨会话记忆**：`memory.search` 只在「最近一次会话摘要窗口」（默认 10 会话 × 20 消息）内做大小写不敏感子串匹配，结果按会话更新时间排序、片段 ≤240 字符；更早历史不可见（无向量索引，属 L2）。
+
+> 「实时交互流/实时对话」在 Lite 上是降级形态：提交一次性、产物整段到达，等待期间控制端通过任务状态（排队 → 运行 → 完成）提示变化。真流式需 L2 隧道。
 
 ## 项目文件（`file.*` + 文件数据面）
 
@@ -228,11 +240,13 @@ MOCK_BASE=http://127.0.0.1:8787 \
 node --test test/*.test.js
 ```
 
-覆盖：RFC 8439 ChaCha20-Poly1305 向量、HPKE Auth/Base 往返、扫码/拷贝 token 邀约绑定、Binding 签名、指令/结果信封、重放拒绝、摘要/配置持久化、快照缓冲、设置页结构与中英文词典、文件白名单校验与分块上传。
+覆盖：RFC 8439 ChaCha20-Poly1305 向量、HPKE Auth/Base 往返、扫码/拷贝 token 邀约绑定、Binding 签名、指令/结果信封、重放拒绝、摘要/配置持久化、快照缓冲、设置页结构与中英文词典、文件白名单校验与分块上传、cron 解析、任务状态机、触发器链式执行与记忆检索。
 
-## 已知限制（v0.3）
+## 已知限制（v0.4）
 
 - 没有 WebSocket 隧道；`session.snapshot` 走心跳邮箱，延迟等于心跳间隔（15–30s），不是真正的流。
+- 任务/调度/触发器/记忆为 L1 降级：任务无逐段进度与产物、调度错过不补跑、记忆只在摘要窗口内做子串匹配。
+- 自动化状态只在受控端本地（`tasks.json` / `schedules.json` / `triggers.json`）；更换机器或删除插件目录会丢失。
 - 文件能力通过独立数据面（`/v1/transfers`）传输，不走邮箱：控制指令只交换元数据，字节按 48 KiB 分块在数据面搬运，受控端短轮询取块；8 MiB 文件约 171 块，整文件仍需 L2 隧道才能做到流式。
 - 文件权限只到「受控端」一级：`allowRemoteFiles` + `allowedRoots` 对所有已绑定控制端一致生效，逐指令 scope 强制属于后续加固项。
 - 模型列表依赖 DSH 宿主的 `llm` registry；宿主未注入时安全降级为空列表（控制端不显示模型选择，不影响心跳与其它指令）。
