@@ -1,6 +1,8 @@
 import { freemem, loadavg, totalmem } from 'node:os'
 import { authHeader, openCommandEnvelope, sealResultEnvelope } from './protocol.js'
 import { PairingManager } from './pairing.js'
+import { FileService } from './files.js'
+import { TransferManager } from './transfers.js'
 import { sealSymmetric } from './crypto/hpke.js'
 import {
   PROTOCOL_VERSION,
@@ -77,6 +79,12 @@ export class RemoteAgent {
     this.kickRequested = false
     this.kickResolve = null
     this.pairing = new PairingManager({ store, agent: this, log })
+    this.files = new FileService({
+      getConfig: () => this.store.config,
+      log,
+      audit: (action, meta) => this.store.audit(action, meta),
+    })
+    this.transfers = new TransferManager({ agent: this, files: this.files, store, log })
   }
 
   get config() {
@@ -229,6 +237,12 @@ export class RemoteAgent {
       await this.uploadDigest()
       const response = await this.heartbeat()
       await this.processCommands(response.commands ?? [])
+      // 文件数据面：心跳只给待办元数据，字节在 /v1/transfers 上搬运（不阻塞心跳）。
+      if (Array.isArray(response.transfers) && response.transfers.length > 0) {
+        this.transfers.consume(response.transfers).catch((error) => {
+          this.log.warn(`[dsh-puppet] transfer consumption failed: ${error.message}`)
+        })
+      }
       const processedPairings = await this.pairing.handleInvitations(response.pairings ?? [])
       if (processedPairings > 0) this.kickRequested = true
       const revoked = response.bindings?.revoked
@@ -378,8 +392,26 @@ export class RemoteAgent {
       ts: Date.now(),
       presence: 'online',
       version: { agent: PLUGIN_VERSION, dsh: process.env.DSH_VERSION ?? '0.2.x', protocol: PROTOCOL_VERSION },
-      caps: ['mailbox', 'snapshot', 'sig-v1', 'keep-awake', 'models'],
-      limits: { max_cmd: 65536, max_result: 65536, max_streams: 0 },
+      caps: [
+        'mailbox',
+        'snapshot',
+        'sig-v1',
+        'keep-awake',
+        'models',
+        // 只有「开启了文件能力且配置了白名单」时才对外宣告，避免控制端出现打不开的文件页签。
+        ...(this.files.enabled && this.files.roots.length > 0 ? ['files'] : []),
+      ],
+      limits: {
+        max_cmd: 65536,
+        max_result: 65536,
+        max_streams: 0,
+        file_plane: true,
+        file_preview_bytes: this.files.limits.previewBytes,
+        file_write_bytes: this.files.limits.writeBytes,
+        file_chunk_bytes: this.files.limits.chunkBytes,
+        file_max_bytes: this.files.limits.maxBytes,
+        file_list_limit: this.files.limits.listLimit,
+      },
       models: await this.modelList(),
       digest: {
         epoch: this.digest.epoch,
@@ -449,7 +481,7 @@ export class RemoteAgent {
         this.acks.push({ command_id: commandId, state: 'done' })
         continue
       }
-      const result = await this.execute(opened.payload, envelope, commandId)
+      const result = await this.execute(opened.payload, envelope, commandId, binding)
       const state = result.ok ? 'done' : 'error'
       const sealed = sealResultEnvelope({
         identity: this.identity,
@@ -473,7 +505,7 @@ export class RemoteAgent {
     }
   }
 
-  async execute(payload, envelope, commandId) {
+  async execute(payload, envelope, commandId, binding) {
     const type = payload?.type
     try {
       switch (type) {
@@ -514,6 +546,51 @@ export class RemoteAgent {
         }
         case 'env.info':
           return { ok: true, data: this.adapter.environment() }
+        case 'file.list':
+          return {
+            ok: true,
+            data: this.files.list({
+              path: payload.path,
+              includeHidden: payload.include_hidden,
+              limit: payload.limit,
+            }),
+          }
+        case 'file.read':
+          return {
+            ok: true,
+            data: this.files.read({
+              path: payload.path,
+              offset: payload.offset,
+              maxBytes: payload.max_bytes,
+            }),
+          }
+        case 'file.write':
+          return {
+            ok: true,
+            data: this.files.write({
+              path: payload.path,
+              data: payload.data,
+              encoding: payload.encoding,
+              overwrite: payload.overwrite,
+            }),
+          }
+        case 'file.mkdir':
+          return { ok: true, data: this.files.mkdir({ path: payload.path }) }
+        case 'file.upload': {
+          // 只建立本地上传会话并返回 id；字节走 /v1/transfers（控制端以该 id 作为 transfer_id）。
+          const data = this.files.begin({
+            path: payload.path,
+            size: payload.size,
+            sha256: payload.sha256,
+            overwrite: payload.overwrite,
+          })
+          this.kick()
+          return { ok: true, data }
+        }
+        case 'file.download': {
+          const data = await this.transfers.produceDownload({ binding, path: payload.path })
+          return { ok: true, data }
+        }
         case 'approval.respond':
           return { ok: true, data: await this.adapter.respondApproval(payload) }
         case 'question.respond':

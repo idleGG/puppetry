@@ -70,11 +70,12 @@ dsh plugin --profile <profile> add link:/path/to/src/dsh-puppet
 | --- | --- |
 | 常驻、多控制端、E2EE、离线排队、工具 / 审批 | ✅ 已具备（L0 / L1） |
 | 受控端模型列表上报、prompt 指定模型 | ✅ 已具备（心跳 `models` + `session.prompt.model`） |
+| 项目文件浏览 / 阅读 / 上传 / 下载 | ✅ 已具备（`file.*` + 独立 `/v1/transfers` 数据面，不经邮箱；48 KiB/块、≤8 MiB、sha256 校验） |
 | 实时流、实时对话、事件推送 | ⚠️ 规范已定义（L2 隧道见 [architecture.md](docs/spec/architecture.md)，长轮询与推送见 [message-format.md](docs/spec/message-format.md)），实现待补 |
 | 任务生命周期（进度 / 产物 / 取消） | ⚠️ 规范已定义（`task.*` 指令层，见 [field-dictionary.md](docs/spec/field-dictionary.md) §7），实现待补 |
 | 调度 / 触发器（cron 类） | ⚠️ 规范已定义（`schedule.*` / `trigger.*`，见 [field-dictionary.md](docs/spec/field-dictionary.md) §7），实现待补 |
 | 跨会话记忆 | ⚠️ 主要落在受控端（DSH 侧），协议需暴露 `memory.*` 资源 |
-| 附件 / 文件 | ❌ 已在 [architecture.md](docs/spec/architecture.md) 预留 v2（分块 + 隧道直传） |
+| 附件 / 文件（大文件与二进制直传） | ⚠️ 项目文件读写已具备；超出 8 MiB 或需直传的附件仍依赖 [architecture.md](docs/spec/architecture.md) 预留的 v2 分块 + 隧道 |
 
 ### 演进路径
 

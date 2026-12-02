@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+﻿import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { generateIdentity } from './keys.js'
@@ -31,6 +31,14 @@ export function defaultConfig() {
     allowedRoots: [],
     allowRemoteCreate: true,
     allowRemoteProjectCreate: false,
+    allowRemoteFiles: true,
+    files: {
+      previewBytes: 16384,
+      writeBytes: 16384,
+      chunkBytes: 49152,
+      maxBytes: 8388608,
+      listLimit: 200,
+    },
   }
 }
 
@@ -81,6 +89,20 @@ export function validateConfigPatch(patch, current) {
   if (patch.allowRemoteCreate !== undefined) next.allowRemoteCreate = Boolean(patch.allowRemoteCreate)
   if (patch.allowRemoteProjectCreate !== undefined) {
     next.allowRemoteProjectCreate = Boolean(patch.allowRemoteProjectCreate)
+  }
+  if (patch.allowRemoteFiles !== undefined) next.allowRemoteFiles = Boolean(patch.allowRemoteFiles)
+  if (patch.files !== undefined) {
+    if (patch.files !== null && typeof patch.files !== 'object') throw new Error('files must be an object')
+    const source = patch.files || {}
+    const current = next.files || {}
+    const limits = {}
+    for (const key of ['previewBytes', 'writeBytes', 'chunkBytes', 'maxBytes', 'listLimit']) {
+      if (source[key] === undefined) continue
+      const value = Number(source[key])
+      if (!Number.isFinite(value) || value <= 0) throw new Error(`files.${key} must be a positive number`)
+      limits[key] = Math.round(value)
+    }
+    next.files = { ...current, ...limits }
   }
   if (patch.allowedRoots !== undefined) {
     if (!Array.isArray(patch.allowedRoots)) throw new Error('allowedRoots must be an array')

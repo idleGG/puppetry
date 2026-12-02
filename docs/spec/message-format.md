@@ -21,8 +21,16 @@ Content-Type: application/cbor            # Lite: application/json
   "ts": 1761782400000,
   "presence": "online",             // online | busy | dnd
   "version": { "agent": "0.1.0", "dsh": "0.2.1", "protocol": "1.0" },
-  "caps": ["mailbox", "tunnel", "sealed-meta", "approval", "project.create"],
-  "limits": { "max_cmd": 65536, "max_result": 262144, "max_streams": 64 },
+  "caps": ["mailbox", "tunnel", "sealed-meta", "approval", "project.create", "files"],
+  "limits": {
+    "max_cmd": 65536, "max_result": 262144, "max_streams": 64,
+    "file_plane": true,           // 是否支持 /v1/transfers 文件数据面
+    "file_preview_bytes": 16384,  // file.read 预览窗口上限（不用于搬文件）
+    "file_write_bytes": 16384,    // file.write 单次写入上限
+    "file_chunk_bytes": 49152,    // 数据面单块原始字节上限
+    "file_max_bytes": 8388608,    // 单文件上传/下载总大小上限
+    "file_list_limit": 200        // file.list 单次返回条目上限
+  },
   "models": {                          // 受控端可用模型，按 provider 分组（明文，同 caps/limits 非敏感）
     "default": { "provider": "deepseek", "model": "deepseek-chat" },
     "groups": [
@@ -59,6 +67,12 @@ Content-Type: application/cbor            # Lite: application/json
     "pairing_id": "pr_...",
     "envelope": { "enc": "b64url", "ct": "b64url" },
     "exp": 1761782700000
+  }],
+  "transfers": [{                    // 文件数据面待办（仅元数据，不含任何文件字节）
+    "id": "tr_...",
+    "direction": "upload",           // upload: Agent 取块落盘；download: Agent 产块
+    "total_chunks": 12,
+    "created_at": 1761782400000
   }],
   "tunnel": {                        // 有控制端申请隧道时下发
     "id": "tn_...",
@@ -155,6 +169,33 @@ CREATED ──submit──▶ QUEUED ──deliver──▶ DELIVERED ──ack�
 
 **Lite 不提供长轮询**：`features.long_poll=false`，Agent 按 `heartbeat.min_ms/max_ms` 固定间隔发心跳；控制端提交指令后按 1s → 2s → 5s → 10s 退避拉取结果，前台时最长 30s 放弃并提示「已排队，稍后通知」。这让单次请求的执行时间保持在共享主机允许的范围内。
 
+### 1.6 文件数据面（/v1/transfers，不经邮箱）
+
+**硬性原则：文件字节不走邮箱信封，也不进心跳响应。** 控制层只交换元数据（路径/大小/摘要/预览窗口），数据层独立搬运定长密文块。
+
+```
+Controller                     Server                      Agent
+   │ file.upload {path,size,sha256}  ──(邮箱·仅元数据)──▶  建立上传会话
+   │◀── {transfer_id, chunk_size} ───────────────────────
+   │ POST /v1/transfers (meta=密封元信息) ──▶ 建传输行
+   │ PUT  /v1/transfers/{id}/chunks/{seq} ─▶ 存不透明块
+   │                                     ◀── 心跳只带 transfers(id/方向/块数)
+   │                                     ◀── GET chunks（1–2s 短轮询，独立于邮箱）
+   │                                     ── 落盘校验 sha256 → POST result
+   │◀── GET /v1/transfers/{id} 状态 ─────────────────────
+```
+
+规则：
+
+- **控制与数据分离**：`file.upload` / `file.download` 指令只传元数据并创建数据传输会话；任何文件字节都不出现在 `commands[]` 或心跳响应里。心跳响应新增 `transfers: [{id, direction, total_chunks, created_at}]`（仅元数据），受控端据此对数据层做 1–2 秒短轮询；无待办时不轮询。
+- **方向与角色**：`upload` 由控制端写块、受控端读块落盘；`download` 由受控端写块、控制端读块保存。服务端按 `direction` 校验写/读角色。
+- **块与幂等**：`chunk_size` 默认 48 KiB（上限 128 KiB），第 `seq` 块对应偏移 `seq × chunk_size`；`(transfer_id, seq)` 幂等覆盖，允许重传，且不占用邮箱配额、不与交互指令竞争每轮 16 条。
+- **完整性**：接收方按 `meta` 校验总字节数与整文件 `sha256`，落盘仍走临时文件 + 校验 + 原子替换。
+- **生命周期**：传输 30 分钟有效，`done` 后块保留 10 分钟供接收方补齐，随后回收；`DELETE` 立即回收。
+- **预览而非传输**：`file.read` 仅用于预览，单次窗口 ≤ `limits.file_preview_bytes`（默认 16 KiB）；完整文件必须走 `file.download`，禁止用连续 `file.read` 搬大文件。
+- **能力协商**：`caps` 含 `files` 且 `limits.file_plane=true`（并已配置 `allowedRoots`）时控制端才展示文件面板；缺失时整体隐藏，不影响会话功能。
+
+
 ## 2. 数据面协议（按需隧道）
 
 ### 2.1 建立流程
@@ -234,4 +275,3 @@ Controller                     Server                        Agent
 | 空闲 | 90s 无帧关闭；可由任一方 `PING` 续命 |
 | 主动关闭 | `CLOSE {code:"normal"}`；服务端释放配对状态 |
 | 协议错误 | `CLOSE {code:"protocol_error"}`，记录审计（不含载荷） |
-

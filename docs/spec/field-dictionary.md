@@ -26,6 +26,12 @@
 | `GET` | `/v1/commands/{id}` | 提交者 | 取指令状态/结果 |
 | `POST` | `/v1/commands/{id}/result` | Agent | 回传结果（密文） |
 | `POST` | `/v1/agents/{id}/events` | Agent | 主动事件（审批请求、turn end） |
+| `POST` | `/v1/transfers` | 绑定方 | 创建文件传输（元数据 + 不透明 meta） |
+| `PUT` | `/v1/transfers/{id}/chunks/{seq}` | 发送方 | 写入第 seq 个密文块（幂等） |
+| `GET` | `/v1/transfers/{id}/chunks?after_seq=` | 接收方 | 拉取未消费的密文块 |
+| `POST` | `/v1/transfers/{id}/result` | 发送方 | 提交传输最终状态 |
+| `GET` | `/v1/transfers/{id}` | 绑定方 | 查询传输状态 |
+| `DELETE` | `/v1/transfers/{id}` | 绑定方 | 取消传输并回收块 |
 | `PUT` | `/v1/agents/{id}/sessions/{sid}/snapshots` | Agent | 上传加密增量快照（Lite） |
 | `GET` | `/v1/agents/{id}/sessions/{sid}/snapshots?after_seq=` | Controller | 拉取增量快照（Lite） |
 | `GET` | `/v1/controller/inbox` | Controller | 拉取结果/事件（可长轮询） |
@@ -171,6 +177,32 @@ CREATE TABLE nonces (
   PRIMARY KEY (device_id, nonce),
   KEY idx_ts (ts)
 ) ENGINE=InnoDB;
+
+-- 文件数据面（§8.2）：只存不透明密文块，30 分钟 TTL
+CREATE TABLE transfers (
+  id            VARCHAR(64) PRIMARY KEY,
+  agent_id      VARCHAR(64) NOT NULL,
+  controller_id VARCHAR(64) NOT NULL,
+  binding_id    VARCHAR(64) NOT NULL,
+  direction     ENUM('upload','download') NOT NULL,
+  meta          MEDIUMTEXT,
+  total_chunks  INT UNSIGNED NOT NULL,
+  chunk_size    INT UNSIGNED NOT NULL,
+  state         ENUM('open','done','error','cancelled') DEFAULT 'open',
+  result_blob   MEDIUMTEXT,
+  exp           DATETIME NOT NULL,
+  created_at    DATETIME NOT NULL,
+  updated_at    DATETIME,
+  KEY idx_tr_agent (agent_id, state)
+) ENGINE=InnoDB;
+
+CREATE TABLE transfer_chunks (
+  transfer_id VARCHAR(64) NOT NULL,
+  seq         INT UNSIGNED NOT NULL,
+  payload     MEDIUMTEXT NOT NULL,
+  created_at  DATETIME NOT NULL,
+  PRIMARY KEY (transfer_id, seq)
+) ENGINE=InnoDB;
 ```
 
 **投递算法（ack 驱动，至少一次）**：
@@ -212,7 +244,7 @@ SQLite 注意：开启 WAL、`busy_timeout=5000`，写事务用 `BEGIN IMMEDIATE
 - `session.prompt` 的 `model` 为可选对象 `{provider, model}`：控制端从心跳上报的模型列表（按 provider 分组）中选择；缺省时受控端沿用该会话当前模型。受控端执行前先 `selectModel`（等价 DSH 会话级选模型），不可用则返回 `session/model-unavailable`。
 - `session.create` 的 `model` 同理，用于新建会话时指定初始模型。
 
-> **Lite 允许的指令子集**：`agent.ping`、`session.prompt`、`session.cancel`、`session.rename`、`session.archive`、`approval.respond`、`question.respond`、`session.create`、`session.snapshot`、`env.info`；`project.create` 需 PC 本地确认且默认关闭。`session.snapshot` 用于 gap 恢复/全量补偿；Lite 的流式主路径是**快照上传 + 增量拉取**（[server-design.md](./server-design.md)），不是指令轮询。
+> **Lite 允许的指令子集**：`agent.ping`、`session.prompt`、`session.cancel`、`session.rename`、`session.archive`、`approval.respond`、`question.respond`、`session.create`、`session.snapshot`、`env.info`、`file.list`、`file.read`、`file.write`、`file.mkdir`、`file.upload.*`；`project.create` 需 PC 本地确认且默认关闭。`session.snapshot` 用于 gap 恢复/全量补偿；Lite 的流式主路径是**快照上传 + 增量拉取**（[server-design.md](./server-design.md)），不是指令轮询。
 
 ## 7. 任务生命周期 / 调度 / 触发（潜在功能设计）
 
@@ -235,4 +267,64 @@ SQLite 注意：开启 WAL、`busy_timeout=5000`，写事务用 `BEGIN IMMEDIATE
 - **调度器**：`schedule.*` 的 `cron` 为 5 段 cron 表达式（受控端本地时区）；调度执行结果以任务形式体现（`schedule.create` 的 `task` 即任务定义模板）。
 - **触发器**：`trigger.fire` 手动触发一次；事件触发（如「任务完成」「收到指令」）作为后续扩展，事件类型在 `capabilities` 中协商。
 - 全部复用 `session.prompt` 的 HPKE Auth 信封与 `ctr/exp/mid` 可靠性语义；scope 需在配对时显式授予（默认不含 `task.*` / `schedule.*` / `trigger.*`）。
+
+## 8. 项目文件（控制指令 + 文件数据面）
+
+文件能力拆成两层，**硬性原则：文件字节不走邮箱信封**。
+
+- **控制层（`file.*` 指令，走邮箱）**：只传路径、大小、摘要等元数据与小段预览文本；单条信封 ≤ 200 KB 的上限在此只用于元数据，不用于搬运文件。
+- **数据层（`/v1/transfers`，独立于心跳/邮箱）**：文件字节以定长密文块（chunk）经专用端点搬运，服务端只做不透明块存储；上传/下载都不占用邮箱配额，也不与交互指令竞争「每轮 16 条」。
+
+### 8.1 控制指令
+
+| `type` | 明文载荷 | 结果 | scope |
+| --- | --- | --- | --- |
+| `file.list` | `{path, include_hidden?, limit?}` | `{path, entries[], truncated}` | `file.read` |
+| `file.read` | `{path, offset?, max_bytes?}` | `{path, size, mtime, sha256, encoding, content, next_offset, truncated}` | `file.read` |
+| `file.write` | `{path, data, encoding?, overwrite?}` | `{path, size, sha256}` | `file.write` |
+| `file.mkdir` | `{path}` | `{path}` | `file.write` |
+| `file.download` | `{path}` | `{transfer_id, size, sha256}` | `file.read` |
+| `file.upload` | `{path, size, sha256, overwrite?}` | `{transfer_id, chunk_size}` | `file.write` |
+
+- `file.list`：`path` 必须是**绝对路径**且落在 `allowedRoots` 内；返回一层目录项，目录在前按名排序，默认最多 200 项（`limit` 上限 500），超出 `truncated:true`；`include_hidden` 默认 false（跳过 `.` 开头与 `.git`/`.agents` 等控制目录）。
+- `file.read`：**仅预览**。`max_bytes` 硬上限 `limits.file_preview_bytes`（默认 16 KiB），返回该窗口的 `utf-8` 文本或 `base64`，`next_offset` 表示还有内容；**需要完整文件时必须改用 `file.download`**，不允许用连续 `file.read` 搬一个大文件。
+- `file.write`：单次原子写入，原始内容上限 `limits.file_write_bytes`（默认 16 KiB），适合写短文本/配置；大文件改用 `file.upload`。
+- `file.download`：受控端在本地打开文件、创建 `direction=download` 的传输会话（见 8.2），把字节写入数据层；返回 `transfer_id` 供控制端在数据层取块。
+- `file.upload`：受控端先建立上传会话（校验目标路径/大小/摘要/是否覆盖），返回 `transfer_id` 与 `chunk_size`；控制端再把字节写入数据层，最后提交。
+
+> `file.upload` / `file.download` 只交换元数据；**任何一个块都不会出现在指令信封或心跳响应里**。
+
+### 8.2 文件数据面（`/v1/transfers`）
+
+服务端可见的只有：`direction`、`total_chunks`、生命周期与块序号；**路径、大小、sha256 全部在 `meta` 密文里**，块内容为 HPKE 密文。服务端零知识。
+
+| 方法 | 路径 | 认证 | 用途 |
+| --- | --- | --- | --- |
+| `POST` | `/v1/transfers` | 绑定方 | 创建传输：`{agent_id, binding_id, direction, meta, total_chunks, chunk_size}`；`meta` 为发送方密封给接收方的信封 |
+| `PUT` | `/v1/transfers/{id}/chunks/{seq}` | 发送方 | 写入第 `seq` 块（密文，≤ `limits.file_chunk_bytes` 明文对应的密文体积）；幂等覆盖 |
+| `GET` | `/v1/transfers/{id}/chunks?after_seq=&limit=` | 接收方 | 拉取未消费的块（默认 8 块/次） |
+| `POST` | `/v1/transfers/{id}/result` | 发送方 | 提交最终状态：`{state: 'done'|'error', meta?}`（`meta` 为密封结果） |
+| `GET` | `/v1/transfers/{id}` | 绑定方 | 查询状态与结果 |
+| `DELETE` | `/v1/transfers/{id}` | 绑定方 | 取消并回收块 |
+
+规则：
+
+1. **方向决定角色**：`direction='upload'` 由控制端创建与写块、受控端读块并落盘；`direction='download'` 由受控端创建与写块、控制端读块并保存。服务端按 direction 校验写/读角色，非本方向角色一律 `policy_denied`。
+2. **块定长**：`chunk_size` 由创建方声明（默认 48 KiB，上限 128 KiB）；第 `seq` 块对应明文偏移 `seq * chunk_size`，末块可短。块在 `(transfer_id, seq)` 上幂等覆盖，允许重传。
+3. **不占用邮箱**：受控端通过心跳响应里的 `transfers`（仅 id/方向/块数等元数据）得知有待办传输，随后在数据层以 1–2 秒间隔短轮询；心跳本身不含任何文件字节。
+4. **生命周期**：传输 30 分钟有效；`done` 后块保留 10 分钟供接收方补齐，随后回收；任一方 `DELETE` 立即回收。机会式 GC 在每次传输端点访问时执行。
+5. **完整性**：接收方按 `meta` 校验总字节数与 `sha256` 后才算完成；落盘仍走「临时文件 + 校验 + 原子替换」（同 8.3）。
+6. **能力协商**：`caps` 含 `files` 且 `limits.file_plane=true` 时控制端才展示文件页签；受控端若只支持旧版 `file.upload.*` 指令族，视为不支持数据层。
+
+### 8.3 安全边界（实现方必须满足）
+
+1. **默认拒绝**：`allowedRoots` 为空时所有 `file.*` 与传输创建返回 `policy_denied`，不含任何隐式默认目录。
+2. **真实路径校验**：解析（含符号链接）后的绝对路径必须位于某个白名单根的 realpath 之内，禁止 `..` 越界与链接逃逸。
+3. **只读与写入分权**：`file.read`/`file.list`/`file.download` 与 `file.write`/`file.mkdir`/`file.upload` 在 scope 表中分列；**本 L1 参考实现的实际闸门是「已绑定 + `allowRemoteFiles` + `allowedRoots`」**，逐指令 scope 强制尚未实现（属 L2 加固项）——同一受控端的所有已绑定控制端共享同一套文件权限。
+4. **大小上限**：预览 16 KiB、单次写入 16 KiB、单块 48 KiB、整文件 8 MiB，四层均由受控端本地强制；服务端只校验单块与元数据信封的体积。
+5. 每次文件操作与传输完成写本地审计（路径、字节数、控制端 id），不记录内容。
+6. 元数据（`meta`）里的路径不落服务端明文；服务端不得根据块大小推断文件类型以外的信息（可选填充到定长）。
+
+> 为什么不在 Lite 里用邮箱传文件：邮箱单轮最多 16 条指令、每条指令都会在 `thread_mailbox` 落一行、并与交互指令 FIFO 竞争。把一个 8 MiB 文件切成 171 条指令会让交互延迟退化为分钟级；正确做法是把「控制」与「数据」分离——这也是 Full Relay 隧道（L2）在 Lite 上的最小替代。
+
 

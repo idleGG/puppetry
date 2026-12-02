@@ -62,6 +62,10 @@ const MESSAGES = {
     'connection.save': 'Save & reconnect',
     'connection.test': 'Test connection',
     'connection.restart': 'Restart loop',
+    'files.title': 'Project files',
+    'files.allow': 'Allow remote browse / upload',
+    'files.roots': 'Allowed roots (one per line)',
+    'files.help': 'Empty means file access is denied. Paths must be absolute; the controller can only read and write inside these directories.',
     'wake.title': 'Keep this PC awake',
     'wake.off': 'Off',
     'wake.task': 'While a task runs',
@@ -167,6 +171,10 @@ const MESSAGES = {
     'connection.save': '保存并重连',
     'connection.test': '测试连接',
     'connection.restart': '重启心跳',
+    'files.title': '项目文件',
+    'files.allow': '允许远程浏览 / 上传',
+    'files.roots': '允许访问的根目录（每行一个）',
+    'files.help': '留空表示禁止文件访问；必须填绝对路径，控制端只能在这些目录内读写。',
     'wake.title': '保持本机唤醒',
     'wake.off': '关闭',
     'wake.task': '有任务运行时',
@@ -395,6 +403,20 @@ export function renderSetupPage({ version, basePath = '/puppet' }) {
         </div>
       </div>
 
+      <div class="row" style="margin-top:14px">
+        <div style="flex:1;min-width:150px">
+          <label for="allowRemoteFiles" data-i18n="files.allow">${en['files.allow']}</label>
+          <select id="allowRemoteFiles">
+            <option value="true" data-i18n="connection.enabled">${en['connection.enabled']}</option>
+            <option value="false" data-i18n="connection.disabled">${en['connection.disabled']}</option>
+          </select>
+        </div>
+      </div>
+
+      <label for="allowedRoots" style="margin-top:14px" data-i18n="files.roots">${en['files.roots']}</label>
+      <textarea id="allowedRoots" rows="3" spellcheck="false" style="width:100%;resize:vertical;font-family:inherit"></textarea>
+      <div class="sub" style="margin-top:6px" data-i18n="files.help">${en['files.help']}</div>
+
       <div class="actions">
         <button class="primary" id="save" data-i18n="connection.save">${en['connection.save']}</button>
         <button id="test" data-i18n="connection.test">${en['connection.test']}</button>
@@ -600,6 +622,10 @@ export function renderSetupPage({ version, basePath = '/puppet' }) {
     if (document.activeElement !== $('agentName')) $('agentName').value = config.agentName || '';
     if (document.activeElement !== $('heartbeatMs')) $('heartbeatMs').value = String(config.heartbeatMs || 30000);
     if (document.activeElement !== $('enabled')) $('enabled').value = String(config.enabled !== false);
+    if (document.activeElement !== $('allowRemoteFiles')) $('allowRemoteFiles').value = String(config.allowRemoteFiles !== false);
+    if (document.activeElement !== $('allowedRoots')) {
+      $('allowedRoots').value = Array.isArray(config.allowedRoots) ? config.allowedRoots.join('\n') : '';
+    }
 
     var modes = $('wakeModes').querySelectorAll('button');
     modes.forEach(function (button) {
@@ -688,7 +714,12 @@ export function renderSetupPage({ version, basePath = '/puppet' }) {
           relayUrl: $('relayUrl').value,
           agentName: $('agentName').value,
           heartbeatMs: Number($('heartbeatMs').value),
-          enabled: $('enabled').value === 'true'
+          enabled: $('enabled').value === 'true',
+          allowRemoteFiles: $('allowRemoteFiles').value === 'true',
+          allowedRoots: String($('allowedRoots').value || '')
+            .split(/\r?\n/u)
+            .map(function (line) { return line.trim(); })
+            .filter(Boolean)
         })
       });
       toast(t('toast.saved'));

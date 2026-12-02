@@ -100,8 +100,14 @@ dsh plugin --profile desktop add dsh-puppet
 | `keepAwake` | `"task"` | `off` / `task` / `always` |
 | `autoOpenSetup` | `true` | 未配置时自动打开设置页 |
 | `allowInsecureHttp` | `true` | 允许 `http://`（局域网/mock）；生产建议 `false` |
-| `allowedRoots` | `[]` | 远端 `session.create` 允许的目录；空表示不限制 |
+| `allowedRoots` | `[]` | 远端 `session.create` 与 `file.*` 允许的目录；**文件能力要求非空**（空即拒绝） |
 | `allowRemoteCreate` | `true` | 是否允许远端新建会话 |
+| `allowRemoteFiles` | `true` | 是否允许远端浏览/读取/写入项目文件（仍需 `allowedRoots` 非空） |
+| `files.previewBytes` | `16384` | `file.read` 预览窗口上限（1 KiB–256 KiB）；**仅预览**，不用于搬文件 |
+| `files.writeBytes` | `16384` | `file.write` 单次写入上限（大文件走数据面） |
+| `files.chunkBytes` | `49152` | 分块上传单块原始字节上限（4 KiB–128 KiB） |
+| `files.maxBytes` | `8388608` | 单文件读取/上传总大小上限 |
+| `files.listLimit` | `200` | `file.list` 单次条目上限（20–500） |
 | `setupToken` | 随机 | 非 loopback 访问设置页/API 时要求 |
 
 `identity.json` 里的私钥不会上传；丢失即换 `agent_id`，需要重新绑定。
@@ -138,6 +144,28 @@ dsh plugin --profile desktop add dsh-puppet
 - `approval.respond` / `question.respond`（v0.2 返回 `unsupported`，待接入审批瀑布）
 
 每个指令结果都会用 Agent 的 X25519 私钥 + 控制端公钥做 HPKE Auth 加密，并回传 `POST /v1/commands/{id}/result`。
+
+## 项目文件（`file.*` + 文件数据面）
+
+受控端在 `allowedRoots` 白名单内提供目录浏览、预览、下载与写入/上传。**文件字节不走邮箱信封**：控制指令只交换元数据（路径/大小/摘要/预览窗口），字节通过独立的 `/v1/transfers` 数据面搬运（见 [field-dictionary.md §8](../../docs/spec/field-dictionary.md)）。安全默认：
+
+- `allowedRoots` 为空 → 全部 `file.*` 与传输创建返回 `policy_denied`（不提供隐式默认目录）；
+- 路径必须绝对且在白名单内，解析后的真实路径（含符号链接）也在白名单内才放行；
+- 预览 16 KiB、单次写入 16 KiB、单块 48 KiB、整文件 8 MiB 四层上限；
+- 写入与上传落盘都走「临时文件 → sha256 校验 → 原子替换」。
+
+| 指令 / 端点 | 用途 |
+| --- | --- |
+| `file.list` | 列出一层目录（目录在前，跳过 `.git`/`node_modules` 等） |
+| `file.read` | 仅预览：返回 ≤16 KiB 窗口（文本 `utf-8` / 二进制 `base64`） |
+| `file.write` | 单次原子写入（≤16 KiB） |
+| `file.mkdir` | 创建目录（递归） |
+| `file.upload` | 建立本地上传会话（返回 `upload_id` 与 `chunk_size`），不传字节 |
+| `file.download` | 读取整文件并生成 download 传输（返回 `transfer_id`） |
+| `PUT/GET /v1/transfers/{id}/chunks/{seq}` | 数据面块读写（mk 对称加密，`(id,seq)` 幂等） |
+| `POST /v1/transfers` | 创建传输（心跳只带元数据，受控端据此短轮询） |
+
+设置页的「项目文件」区块可开关 `allowRemoteFiles` 并维护 `allowedRoots`（每行一个绝对路径）；保存后立即生效，无需重启。
 
 ## 协议路径
 
@@ -200,11 +228,13 @@ MOCK_BASE=http://127.0.0.1:8787 \
 node --test test/*.test.js
 ```
 
-覆盖：RFC 8439 ChaCha20-Poly1305 向量、HPKE Auth/Base 往返、扫码/拷贝 token 邀约绑定、Binding 签名、指令/结果信封、重放拒绝、摘要/配置持久化、快照缓冲、设置页结构与中英文词典。
+覆盖：RFC 8439 ChaCha20-Poly1305 向量、HPKE Auth/Base 往返、扫码/拷贝 token 邀约绑定、Binding 签名、指令/结果信封、重放拒绝、摘要/配置持久化、快照缓冲、设置页结构与中英文词典、文件白名单校验与分块上传。
 
 ## 已知限制（v0.3）
 
 - 没有 WebSocket 隧道；`session.snapshot` 走心跳邮箱，延迟等于心跳间隔（15–30s），不是真正的流。
+- 文件能力通过独立数据面（`/v1/transfers`）传输，不走邮箱：控制指令只交换元数据，字节按 48 KiB 分块在数据面搬运，受控端短轮询取块；8 MiB 文件约 171 块，整文件仍需 L2 隧道才能做到流式。
+- 文件权限只到「受控端」一级：`allowRemoteFiles` + `allowedRoots` 对所有已绑定控制端一致生效，逐指令 scope 强制属于后续加固项。
 - 模型列表依赖 DSH 宿主的 `llm` registry；宿主未注入时安全降级为空列表（控制端不显示模型选择，不影响心跳与其它指令）。
 - 没有远端审批/提问应答；审批仍在 PC 本地完成。
 - 没有客户端设置侧边栏；入口是 `/puppet-settings` 和书签 URL。
