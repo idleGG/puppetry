@@ -8,19 +8,6 @@
  * localStorage, and swaps every static/dynamic label in place.
  */
 
-// 模板字符串内不能出现转义序列（会被求值为真实字符，如 \n → 换行），否则渲染出的
-// 内联脚本会语法错误、整页交互失效。换行的拆分/拼接放到模块层，模板里只调用函数名。
-function splitLines(value) {
-  return String(value || '')
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter(Boolean)
-}
-
-function joinLines(list) {
-  return Array.isArray(list) ? list.join('\n') : ''
-}
-
 const MESSAGES = {
   en: {
     title: 'Puppet',
@@ -511,6 +498,17 @@ export function renderSetupPage({ version, basePath = '/puppet' }) {
   })();
   var queryLang = new URLSearchParams(location.search).get('lang');
   if (queryLang === 'zh' || queryLang === 'en') lang = queryLang;
+
+  // 换行拆分/拼接：本页由模板字符串生成，反斜杠转义会被求值成真实字符，
+  // 因此这里用 fromCharCode 构造换行（浏览器作用域可见，勿放到模块层）。
+  function splitLines(value) {
+    var LF = String.fromCharCode(10);
+    return String(value || '').split(LF).map(function (line) { return line.trim(); }).filter(Boolean);
+  }
+  function joinLines(list) {
+    var LF = String.fromCharCode(10);
+    return Array.isArray(list) ? list.join(LF) : '';
+  }
 
   function dict() { return I18N[lang] || I18N.en; }
   function t(key, vars) {
