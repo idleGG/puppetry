@@ -8,6 +8,19 @@
  * localStorage, and swaps every static/dynamic label in place.
  */
 
+// 模板字符串内不能出现转义序列（会被求值为真实字符，如 \n → 换行），否则渲染出的
+// 内联脚本会语法错误、整页交互失效。换行的拆分/拼接放到模块层，模板里只调用函数名。
+function splitLines(value) {
+  return String(value || '')
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean)
+}
+
+function joinLines(list) {
+  return Array.isArray(list) ? list.join('\n') : ''
+}
+
 const MESSAGES = {
   en: {
     title: 'Puppet',
@@ -624,7 +637,7 @@ export function renderSetupPage({ version, basePath = '/puppet' }) {
     if (document.activeElement !== $('enabled')) $('enabled').value = String(config.enabled !== false);
     if (document.activeElement !== $('allowRemoteFiles')) $('allowRemoteFiles').value = String(config.allowRemoteFiles !== false);
     if (document.activeElement !== $('allowedRoots')) {
-      $('allowedRoots').value = Array.isArray(config.allowedRoots) ? config.allowedRoots.join('\n') : '';
+      $('allowedRoots').value = joinLines(config.allowedRoots);
     }
 
     var modes = $('wakeModes').querySelectorAll('button');
@@ -716,10 +729,7 @@ export function renderSetupPage({ version, basePath = '/puppet' }) {
           heartbeatMs: Number($('heartbeatMs').value),
           enabled: $('enabled').value === 'true',
           allowRemoteFiles: $('allowRemoteFiles').value === 'true',
-          allowedRoots: String($('allowedRoots').value || '')
-            .split(/\r?\n/u)
-            .map(function (line) { return line.trim(); })
-            .filter(Boolean)
+          allowedRoots: splitLines($('allowedRoots').value)
         })
       });
       toast(t('toast.saved'));
