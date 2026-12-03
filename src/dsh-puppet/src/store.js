@@ -192,6 +192,16 @@ export class Store {
     atomicWriteJson(this.statePath, this.state)
   }
 
+  /** 读取辅助状态文件（schedules.json / triggers.json / tasks.json）。 */
+  readExtra(name, fallback) {
+    return readJson(join(this.root, `${name}.json`), fallback)
+  }
+
+  /** 写入辅助状态文件（原子写，0600）。 */
+  writeExtra(name, value) {
+    atomicWriteJson(join(this.root, `${name}.json`), value)
+  }
+
   addBinding(record) {
     const existing = this.bindings.find((item) => item.binding_id === record.binding_id)
     if (existing) throw new Error('binding already exists')

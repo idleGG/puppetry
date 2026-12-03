@@ -246,27 +246,95 @@ SQLite 注意：开启 WAL、`busy_timeout=5000`，写事务用 `BEGIN IMMEDIATE
 
 > **Lite 允许的指令子集**：`agent.ping`、`session.prompt`、`session.cancel`、`session.rename`、`session.archive`、`approval.respond`、`question.respond`、`session.create`、`session.snapshot`、`env.info`、`file.list`、`file.read`、`file.write`、`file.mkdir`、`file.upload.*`；`project.create` 需 PC 本地确认且默认关闭。`session.snapshot` 用于 gap 恢复/全量补偿；Lite 的流式主路径是**快照上传 + 增量拉取**（[server-design.md](./server-design.md)），不是指令轮询。
 
-## 7. 任务生命周期 / 调度 / 触发（潜在功能设计）
+## 7. 任务生命周期 / 调度 / 触发 / 记忆（L1 降级实现）
 
-> 以下为**规划中的指令层**（v2），当前 L1/Lite 参考实现未包含；先冻结线协议语义，供后续实现。任务（task）承载一次可观察进度/产物的长时间执行；调度（schedule）在受控端本地按 cron 规则触发；触发器（trigger）由事件或手动触发一次执行。
+> 本指令层已在 L1/Lite 参考实现（dsh-puppet 插件）中落地，但**效果按「降级」实现**：
+> 任务只有粗粒度状态（无逐段进度与产物流水）、调度最小粒度 1 分钟且错过不补跑、
+> 触发器支持手动与「任务完成」两类、记忆检索只在摘要窗口内做子串匹配。
+> 全部复用 `session.prompt` 的 HPKE Auth 信封与 `ctr/exp/mid` 可靠性语义。
 
 | `type` | 明文载荷 | 结果 | scope |
 | --- | --- | --- | --- |
 | `task.list` | `{status?, limit?}` | `{tasks[]}` | `task.read` |
 | `task.get` | `{task_id}` | `{task}` | `task.read` |
 | `task.cancel` | `{task_id}` | `{cancelled}` | `task.write` |
-| `task.result` | `{task_id, since?}` | `{status, progress, products[]}` | `task.read` |
+| `task.result` | `{task_id, since?}` | `{status, progress:null, products:[]}` | `task.read` |
 | `schedule.list` | `{}` | `{schedules[]}` | `schedule.read` |
-| `schedule.create` | `{cron, task, enabled?}` | `{schedule_id}` | `schedule.write` |
-| `schedule.update` | `{schedule_id, cron?, task?, enabled?}` | `{}` | `schedule.write` |
-| `schedule.delete` | `{schedule_id}` | `{}` | `schedule.write` |
-| `trigger.fire` | `{trigger_id, params?}` | `{run_id}` | `trigger.write` |
-| `trigger.status` | `{trigger_id}` | `{enabled, last_run, next_run}` | `trigger.read` |
+| `schedule.create` | `{cron, session_id, text, enabled?}` | `{schedule_id, ...}` | `schedule.write` |
+| `schedule.update` | `{schedule_id, cron?, session_id?, text?, enabled?}` | `{}` | `schedule.write` |
+| `schedule.delete` | `{schedule_id}` | `{removed}` | `schedule.write` |
+| `trigger.create` | `{on, session_id, text, enabled?}` | `{trigger_id, ...}` | `trigger.write` |
+| `trigger.delete` | `{trigger_id}` | `{removed}` | `trigger.write` |
+| `trigger.fire` | `{trigger_id}` | `{fired, task_id?}` | `trigger.write` |
+| `trigger.status` | `{trigger_id}` | `{enabled, last_run, next_run:null}` | `trigger.read` |
+| `memory.search` | `{query, limit?}` | `{query, matches[]}` | `memory.read` |
 
-- **任务生命周期**：`created → queued → running → done / error / cancelled`；`task.result` 轮询进度与产物（产物引用 `product_ref`，大产物走附件分块）。
-- **调度器**：`schedule.*` 的 `cron` 为 5 段 cron 表达式（受控端本地时区）；调度执行结果以任务形式体现（`schedule.create` 的 `task` 即任务定义模板）。
-- **触发器**：`trigger.fire` 手动触发一次；事件触发（如「任务完成」「收到指令」）作为后续扩展，事件类型在 `capabilities` 中协商。
-- 全部复用 `session.prompt` 的 HPKE Auth 信封与 `ctr/exp/mid` 可靠性语义；scope 需在配对时显式授予（默认不含 `task.*` / `schedule.*` / `trigger.*`）。
+- **任务生命周期**：`queued → running → done / error / cancelled`。状态来源：受控端对会话 `running` 标志的同步（`prompt` 提交即建任务，会话由运行变空闲即 `done`）。`task.result` 只返回粗粒度 `status`（降级：无进度百分比、无产物）。
+- **调度器**：`cron` 为 5 段表达式（分 时 日 月 周），受控端本地时区；在心跳 tick 内检查（默认 30s，最多晚 30s 触发）；**错过不补跑**（PC 睡眠期间的调度直接跳过，仅记录 `last_run_minute`）。
+- **触发器**：`on='manual'` 由 `trigger.fire` 手动触发；`on='task.done'` 在任务完成时链式执行（受控端防递归：触发器产生的任务不再触发 `task.done`）。
+- **跨会话记忆**：`memory.search` 只在「最近一次会话摘要窗口」（n 个会话 × m 条消息，默认 10×20）内做大小写不敏感子串匹配，结果按会话更新时间排序、命中片段 ≤240 字符；更早历史不可见（降级）。
+- **摘要携带**：任务/调度/触发器摘要随密封摘要（digest）一并下发（`tasks` / `schedules` / `triggers` 字段），控制端无需为「读」单独发指令；`caps` 含 `automation` 时控制端展示自动化页签。
+- **降级「实时交互流/实时对话」**：Lite 无隧道，不提供逐 token 流式。提交是**一次性**的：控制端 `session.prompt`（或 `schedule.*` / `trigger.*` 自动投递）→ 受控端受理即回 `accepted`，任务进入 `queued`；随后控制端通过摘要轮询看到 `running → done` 的状态变化，界面在等待期间显示「排队中… → 运行中… → 已完成」。产物以整段消息在一次摘要更新中到达（非平滑），符合「无隧道」定位。
+
+## 8. 项目文件（控制指令 + 文件数据面）
+
+文件能力拆成两层，**硬性原则：文件字节不走邮箱信封**。
+
+- **控制层（`file.*` 指令，走邮箱）**：只传路径、大小、摘要等元数据与小段预览文本；单条信封 ≤ 200 KB 的上限在此只用于元数据，不用于搬运文件。
+- **数据层（`/v1/transfers`，独立于心跳/邮箱）**：文件字节以定长密文块（chunk）经专用端点搬运，服务端只做不透明块存储；上传/下载都不占用邮箱配额，也不与交互指令竞争「每轮 16 条」。
+
+### 8.1 控制指令
+
+| `type` | 明文载荷 | 结果 | scope |
+| --- | --- | --- | --- |
+| `file.list` | `{path, include_hidden?, limit?}` | `{path, entries[], truncated}` | `file.read` |
+| `file.read` | `{path, offset?, max_bytes?}` | `{path, size, mtime, sha256, encoding, content, next_offset, truncated}` | `file.read` |
+| `file.write` | `{path, data, encoding?, overwrite?}` | `{path, size, sha256}` | `file.write` |
+| `file.mkdir` | `{path}` | `{path}` | `file.write` |
+| `file.download` | `{path}` | `{transfer_id, size, sha256}` | `file.read` |
+| `file.upload` | `{path, size, sha256, overwrite?}` | `{transfer_id, chunk_size}` | `file.write` |
+
+- `file.list`：`path` 必须是**绝对路径**且落在 `allowedRoots` 内；返回一层目录项，目录在前按名排序，默认最多 200 项（`limit` 上限 500），超出 `truncated:true`；`include_hidden` 默认 false（跳过 `.` 开头与 `.git`/`.agents` 等控制目录）。
+- `file.read`：**仅预览**。`max_bytes` 硬上限 `limits.file_preview_bytes`（默认 16 KiB），返回该窗口的 `utf-8` 文本或 `base64`，`next_offset` 表示还有内容；**需要完整文件时必须改用 `file.download`**，不允许用连续 `file.read` 搬一个大文件。
+- `file.write`：单次原子写入，原始内容上限 `limits.file_write_bytes`（默认 16 KiB），适合写短文本/配置；大文件改用 `file.upload`。
+- `file.download`：受控端在本地打开文件、创建 `direction=download` 的传输会话（见 8.2），把字节写入数据层；返回 `transfer_id` 供控制端在数据层取块。
+- `file.upload`：受控端先建立上传会话（校验目标路径/大小/摘要/是否覆盖），返回 `transfer_id` 与 `chunk_size`；控制端再把字节写入数据层，最后提交。
+
+> `file.upload` / `file.download` 只交换元数据；**任何一个块都不会出现在指令信封或心跳响应里**。
+
+### 8.2 文件数据面（`/v1/transfers`）
+
+服务端可见的只有：`direction`、`total_chunks`、生命周期与块序号；**路径、大小、sha256 全部在 `meta` 密文里**，块内容为 HPKE 密文。服务端零知识。
+
+| 方法 | 路径 | 认证 | 用途 |
+| --- | --- | --- | --- |
+| `POST` | `/v1/transfers` | 绑定方 | 创建传输：`{agent_id, binding_id, direction, meta, total_chunks, chunk_size}`；`meta` 为发送方密封给接收方的信封 |
+| `PUT` | `/v1/transfers/{id}/chunks/{seq}` | 发送方 | 写入第 `seq` 块（密文，≤ `limits.file_chunk_bytes` 明文对应的密文体积）；幂等覆盖 |
+| `GET` | `/v1/transfers/{id}/chunks?after_seq=&limit=` | 接收方 | 拉取未消费的块（默认 8 块/次） |
+| `POST` | `/v1/transfers/{id}/result` | 发送方 | 提交最终状态：`{state: 'done'|'error', meta?}`（`meta` 为密封结果） |
+| `GET` | `/v1/transfers/{id}` | 绑定方 | 查询状态与结果 |
+| `DELETE` | `/v1/transfers/{id}` | 绑定方 | 取消并回收块 |
+
+规则：
+
+1. **方向决定角色**：`direction='upload'` 由控制端创建与写块、受控端读块并落盘；`direction='download'` 由受控端创建与写块、控制端读块并保存。服务端按 direction 校验写/读角色，非本方向角色一律 `policy_denied`。
+2. **块定长**：`chunk_size` 由创建方声明（默认 48 KiB，上限 128 KiB）；第 `seq` 块对应明文偏移 `seq * chunk_size`，末块可短。块在 `(transfer_id, seq)` 上幂等覆盖，允许重传。
+3. **不占用邮箱**：受控端通过心跳响应里的 `transfers`（仅 id/方向/块数等元数据）得知有待办传输，随后在数据层以 1–2 秒间隔短轮询；心跳本身不含任何文件字节。
+4. **生命周期**：传输 30 分钟有效；`done` 后块保留 10 分钟供接收方补齐，随后回收；任一方 `DELETE` 立即回收。机会式 GC 在每次传输端点访问时执行。
+5. **完整性**：接收方按 `meta` 校验总字节数与 `sha256` 后才算完成；落盘仍走「临时文件 + 校验 + 原子替换」（同 8.3）。
+6. **能力协商**：`caps` 含 `files` 且 `limits.file_plane=true` 时控制端才展示文件页签；受控端若只支持旧版 `file.upload.*` 指令族，视为不支持数据层。
+
+### 8.3 安全边界（实现方必须满足）
+
+1. **默认拒绝**：`allowedRoots` 为空时所有 `file.*` 与传输创建返回 `policy_denied`，不含任何隐式默认目录。
+2. **真实路径校验**：解析（含符号链接）后的绝对路径必须位于某个白名单根的 realpath 之内，禁止 `..` 越界与链接逃逸。
+3. **只读与写入分权**：`file.read`/`file.list`/`file.download` 与 `file.write`/`file.mkdir`/`file.upload` 在 scope 表中分列；**本 L1 参考实现的实际闸门是「已绑定 + `allowRemoteFiles` + `allowedRoots`」**，逐指令 scope 强制尚未实现（属 L2 加固项）——同一受控端的所有已绑定控制端共享同一套文件权限。
+4. **大小上限**：预览 16 KiB、单次写入 16 KiB、单块 48 KiB、整文件 8 MiB，四层均由受控端本地强制；服务端只校验单块与元数据信封的体积。
+5. 每次文件操作与传输完成写本地审计（路径、字节数、控制端 id），不记录内容。
+6. 元数据（`meta`）里的路径不落服务端明文；服务端不得根据块大小推断文件类型以外的信息（可选填充到定长）。
+
+> 为什么不在 Lite 里用邮箱传文件：邮箱单轮最多 16 条指令、每条指令都会在 `thread_mailbox` 落一行、并与交互指令 FIFO 竞争。把一个 8 MiB 文件切成 171 条指令会让交互延迟退化为分钟级；正确做法是把「控制」与「数据」分离——这也是 Full Relay 隧道（L2）在 Lite 上的最小替代。
+
 
 ## 8. 项目文件（控制指令 + 文件数据面）
 
