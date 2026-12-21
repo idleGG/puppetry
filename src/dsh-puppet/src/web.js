@@ -10,6 +10,10 @@ export function registerRoutes({ ctx, store, agent, wake, log, applyWakeMode }) 
   const disposer = webServer.register({
     kind: 'prefix',
     path: base,
+    // DSH 0.3 起 WebRoute.auth 默认 'required'，未声明会被 DSH 的认证层直接 401。
+    // 设置页是本机页面，鉴权由本模块自己的 guard() 负责（loopback 或 setupToken），
+    // 所以这里必须显式声明 anonymous；不能用 DSH 的登录态，否则本机设置页打不开。
+    auth: 'anonymous',
     handler: (req, res) => {
       handle(req, res).catch((error) => {
         log.error(`[dsh-puppet] setup route failed: ${error.message}`)
