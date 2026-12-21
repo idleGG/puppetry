@@ -1,6 +1,6 @@
 {
   "name": "dsh-puppet",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Puppet: the Puppetry controlled end (受控端) for DeepSeek Harness — QR / token pairing, heartbeat mailbox, end-to-end encrypted commands, keep-awake, and a bilingual local setup page.",
   "repository": {
     "type": "git",
@@ -37,10 +37,10 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": "^0.2.1-rc.3"
+    "dsh": ">=0.2.1-rc.3 <0.4.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.2.1-rc.3 <0.3.0"
+    "@deepseek-ai/dsh": ">=0.2.1-rc.3 <0.4.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh": {

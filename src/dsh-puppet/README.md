@@ -2,7 +2,7 @@
 
 DeepSeek Harness 的受控端插件：把本机 DSH 的在线状态、会话摘要和任务指令，通过一个零知识的公网中继/轻量 Web 站点与手机或网页控制端连接起来。服务端只转发密文，不持有内容密钥。
 
-这是 [Puppetry 协议规范](../../docs/spec/README.md) 的受控端参考实现（v0.3），目标是 **L1（心跳 + 指令邮箱）**：
+这是 [Puppetry 协议规范](../../docs/spec/README.md) 的受控端参考实现（v0.4），目标是 **L1（心跳 + 指令邮箱）**：
 
 - 扫码 / 拷贝 token 绑定：设置页展示二维码或 token，控制端取得受控端信息后把身份以 HPKE 加密经心跳回传，Agent 自动建绑定。
 - 周期心跳：在线状态、会话摘要（配对后为密封模式，含标题/路径/最近消息；未配对只上报 id/状态/时间）、**可用模型列表（按 provider 分组）**、指令结果。
@@ -26,6 +26,8 @@ dsh plugin --profile desktop add dsh-puppet
 ```
 
 > DSH `0.2.1-rc.x` 起 `--profile <名称>` 为必填，且要放在 `plugin` 与子命令之间；本机桌面端的 profile 名通常是 `desktop`（见 `~/.dsh/profiles/`）。
+>
+> 兼容性：`engines.dsh` 为 `>=0.2.1-rc.3 <0.4.0`（含 0.3.0-rc.x 预发布）。DSH 不满足该范围时会在启动时**拒绝加载但保留安装**，报 `Plugin dsh-puppet@0.4.1 is incompatible with dsh <版本>`；可升级插件，或用 `dsh plugin --profile desktop allow-version dsh-puppet@0.4.1 --dsh-version <dsh版本> --accept-risk` 做精确版本豁免（有风险）。
 
 安装后**完全退出并重开 DSH**（HMR 只热更配置，不会重新 import 插件）。
 
