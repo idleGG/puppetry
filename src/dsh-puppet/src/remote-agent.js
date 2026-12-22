@@ -34,6 +34,19 @@ const PAIRING_FAST_HB_MS = 2000
 const DIGEST_SESSIONS = 10
 const DIGEST_MESSAGES = 20
 
+/**
+ * 摘要窗口的会话选择：只统计用户可见的顶层会话。
+ *
+ * DSH 0.3 起 sessionController.list() 会把子代理会话（origin: 'subagent'/'side'）也返回，
+ * 它们按 lastPromptAt 排序还会排在前面——直接 slice(0, DIGEST_SESSIONS) 会被子代理占满，
+ * 真正的项目会话被挤出摘要窗口。子代理是父会话的派生内容，不属于“项目会话”列表。
+ */
+export function selectDigestWindow(sessions, limit = DIGEST_SESSIONS) {
+  return (sessions || [])
+    .filter((session) => session && session.origin !== 'subagent' && session.origin !== 'side')
+    .slice(0, limit)
+}
+
 /** 工作区别名（路径最后一段）与类型（local / wsl）。 */
 function workspaceInfo(cwd) {
   const p = String(cwd || '')
@@ -306,7 +319,7 @@ export class RemoteAgent {
     const metaKey = this.store.metaKey()
     const sealed = Boolean(metaKey)
     const epoch = sealed ? this.store.metaEpoch() : this.digest.epoch
-    const window = all.slice(0, DIGEST_SESSIONS)
+    const window = selectDigestWindow(all)
 
     let sessionRows
     if (sealed) {

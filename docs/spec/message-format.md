@@ -106,7 +106,7 @@ Agent 本地会话/消息变化
       200  → {epoch, rev, blob} → 用 mk 解密 → 更新会话/消息 UI
 ```
 
-- **消息窗口**：受控端只带最近 `n` 个会话（按 `updatedAt` 降序）与每会话最近 `m` 条消息（受控端默认 n=10、m=20，可调）；消息文本截断（每条约 1 KiB）以控制 blob 体积，Lite 摘要 ≤128 KiB。
+- **消息窗口**：受控端只带最近 `n` 个会话（按 `updatedAt` 降序）与每会话最近 `m` 条消息（受控端默认 n=10、m=20，可调）；**只统计顶层会话**（`origin` 为 `root` 或缺省），`subagent` / `side` 派生会话不占窗口（DSH 0.3 的 `sessionController.list()` 会返回它们，若不排除会把项目会话挤出窗口，且子代理消息需持久父地址才能读取）；消息文本截断（每条约 1 KiB）以控制 blob 体积，Lite 摘要 ≤128 KiB。
 - **增量提交**：受控端对 digest_plain 做哈希，`hash` 未变则不重复 `PUT`（`rev`/`hash` 不变）；控制端按 `rev` 判断是否有新内容，前台按需拉取（不触发推送）。
 - **发 prompt**：控制端对已有会话 `POST /v1/agents/{id}/commands` 提交 `session.prompt` 指令（HPKE Auth 信封），受控端心跳取回执行后 `POST /v1/commands/{id}/result` 回传 `{accepted, turn_id}`；控制端轮询 `GET /v1/commands/{id}` 取结果（见 §1.4）。
 - **本地清理**：控制端在浏览器 IndexedDB 只保留最近 `n` 个会话 × 每会话 `m` 条消息，超过阈值的消息定期清理（阈值可在控制端配置）。

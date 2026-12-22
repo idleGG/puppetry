@@ -248,6 +248,7 @@ node --test test/*.test.js
 
 - 没有 WebSocket 隧道；`session.snapshot` 走心跳邮箱，延迟等于心跳间隔（15–30s），不是真正的流。
 - 任务/调度/触发器/记忆为 L1 降级：任务无逐段进度与产物、调度错过不补跑、记忆只在摘要窗口内做子串匹配。
+- 摘要窗口只含顶层会话（`origin: root`）；DSH 0.3 的 `sessionController.list()` 会把 `subagent` / `side` 会话也返回并按 `lastPromptAt` 排序，若不排除会把真正的项目会话挤出窗口（且子代理消息需持久父地址才能读）。
 - 自动化状态只在受控端本地（`tasks.json` / `schedules.json` / `triggers.json`）；更换机器或删除插件目录会丢失。
 - 文件能力通过独立数据面（`/v1/transfers`）传输，不走邮箱：控制指令只交换元数据，字节按 48 KiB 分块在数据面搬运，受控端短轮询取块；8 MiB 文件约 171 块，整文件仍需 L2 隧道才能做到流式。
 - 文件权限只到「受控端」一级：`allowRemoteFiles` + `allowedRoots` 对所有已绑定控制端一致生效，逐指令 scope 强制属于后续加固项。
