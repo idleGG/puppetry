@@ -24,6 +24,7 @@ Puppetry/                    # 本仓库根（git 仓库）
   src/
     dsh-puppet/              # 受控端插件（Puppet，npm 包）
     thread-server/           # 服务端 Thread Lite Relay（Rust + SQLite）
+    clients/                 # 移动控制端（Android Kotlin / iOS SwiftUI / HarmonyOS ArkTS）
 ```
 
 ## 关键约定
@@ -32,6 +33,7 @@ Puppetry/                    # 本仓库根（git 仓库）
 
 - **`src/dsh-puppet/`** — 受控端插件。改动后需完全重启 DSH（HMR 不重新 import 插件模块）；更新/发布流程见 [src/dsh-puppet/docs/UPDATE-AND-PUBLISH.md](src/dsh-puppet/docs/UPDATE-AND-PUBLISH.md)。受控端插件只做出站连接，不需要公网 IP。
 - **`src/thread-server/`** — Thread Lite Relay（L1）的 Rust 实现（axum + rusqlite/SQLite），与 `src/un-halt.com/thread` 的 PHP/MySQL 实现协议一致。改动后需 `cargo test` + `node scripts/e2e.mjs`（见其 README）。`target/` 与 `*.sqlite3` 不入库。
+- **`src/clients/`** — 移动控制端 Android / iOS / HarmonyOS 的「原生壳 + Web 控制端（WebView）」实现。三端共用 `src/clients/shared/puppetry-bridge.js`（注入桥：App 化样式、blob 下载）；改它后运行 `node scripts/sync-bridge.mjs` 同步三端拷贝，`npm test` 跑 jsdom 桥测试。Android 用 `gradlew assembleDebug` / `gradlew testDebugUnitTest`；iOS 用 XcodeGen（`project.yml`）+ `PuppetryCore` SwiftPM 包；HarmonyOS 用 DevEco/hvigor（见各自 README）。构建产物（`build/`、`.gradle/`、`target/` 等）不入库。
 
 ### 规范文档
 

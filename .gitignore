@@ -9,6 +9,25 @@ node_modules/
 /src/thread-server/*.sqlite3
 /src/thread-server/*.sqlite3-*
 
+# 移动端客户端（src/clients）构建产物
+/src/clients/node_modules/
+/src/clients/android/.gradle/
+/src/clients/android/.kotlin/
+/src/clients/android/build/
+/src/clients/android/app/build/
+/src/clients/android/local.properties
+/src/clients/ios/PuppetryClient.xcodeproj/
+/src/clients/ios/PuppetryCore/.build/
+/src/clients/ios/PuppetryCore/.swiftpm/
+/src/clients/harmonyos/.hvigor/
+/src/clients/harmonyos/.idea/
+/src/clients/harmonyos/build/
+/src/clients/harmonyos/entry/build/
+/src/clients/harmonyos/oh_modules/
+/src/clients/harmonyos/entry/oh_modules/
+/src/clients/harmonyos/local.properties
+/src/clients/harmonyos/entry/local.properties
+
 # 日志
 *.log
 

@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Puppetry HarmonyOS client"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Puppetry 控制端"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Puppetry"
+    }
+  ]
+}

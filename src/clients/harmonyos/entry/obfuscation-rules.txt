@@ -1,0 +1,1 @@
+# Puppetry HarmonyOS obfuscation rules (keep empty: obfuscation is disabled)

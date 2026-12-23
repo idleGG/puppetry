@@ -21,12 +21,14 @@ DSH（DeepSeek Harness）的远程控制方案与开放协议：把「用手机�
 │   └── designs/              # 控制端（Puppeteer）UI 设计稿
 └── src/
     ├── dsh-puppet/           # 受控端插件（Puppet）
-    └── thread-server/        # 服务端 Thread Lite Relay（Rust + SQLite）
+    ├── thread-server/        # 服务端 Thread Lite Relay（Rust + SQLite）
+    └── clients/              # 移动控制端（Android / iOS / HarmonyOS，原生壳 + Web 控制端）
 ```
 
 - 协议规范：见 [docs/spec/README.md](docs/spec/README.md)。
 - 受控端插件：见 [src/dsh-puppet/README.md](src/dsh-puppet/README.md)。
 - Rust 服务端（Thread Lite / L1）：见 [src/thread-server/README.md](src/thread-server/README.md)。
+- 移动控制端（Android / iOS / HarmonyOS）：见 [src/clients/README.md](src/clients/README.md)。
 
 ## 快速开始
 

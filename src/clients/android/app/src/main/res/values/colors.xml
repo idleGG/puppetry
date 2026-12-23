@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="puppetry_primary">#FF154AA5</color>
+    <color name="puppetry_primary_dark">#FF103A82</color>
+    <color name="puppetry_background">#FFEFEFEF</color>
+    <color name="puppetry_text">#FF171717</color>
+    <color name="puppetry_muted">#FF6A6A6A</color>
+</resources>

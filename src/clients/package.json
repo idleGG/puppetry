@@ -1,0 +1,12 @@
+﻿{
+  "name": "puppetry-clients-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync-bridge": "node scripts/sync-bridge.mjs",
+    "test": "node --test scripts/bridge.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0"
+  }
+}

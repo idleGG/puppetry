@@ -1,0 +1,36 @@
+name: PuppetryClient
+
+options:
+  bundleIdPrefix: com.puppetry
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  PuppetryClient:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    info:
+      path: PuppetryClient/Info.plist
+    sources:
+      - path: PuppetryClient
+        excludes:
+          - "Info.plist"
+      - path: PuppetryCore/Sources/PuppetryCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.puppetry.client
+        PRODUCT_NAME: PuppetryClient
+        INFOPLIST_FILE: PuppetryClient/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies: []
