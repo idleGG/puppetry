@@ -856,6 +856,13 @@ export class RemoteAgent {
       const message = parsedBody?.error?.message ?? parsedBody?.message ?? raw.slice(0, 300)
       throw new HttpError(response.status, code, message)
     }
+    // 共享主机可能把错误响应写成 HTTP 200（或 PHP 提前输出导致状态码失效），
+    // 这里同时看 body 里的 error 结构，避免把「路由不存在/验签失败」当成成功。
+    if (parsedBody && typeof parsedBody === 'object' && parsedBody.error) {
+      const code = parsedBody.error?.code ?? `http_${response.status}`
+      const message = parsedBody.error?.message ?? raw.slice(0, 300)
+      throw new HttpError(response.status, code, message)
+    }
     return parsedBody
   }
 
