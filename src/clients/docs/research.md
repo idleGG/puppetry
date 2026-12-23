@@ -50,11 +50,11 @@ Web 资产、又补上移动端缺失能力的形态**。
 
 | 平台 | 工具链 | 本地验证 |
 | --- | --- | --- |
-| Android | JDK 17.0.21.1（Temurin）、Android SDK（platform-tools 37.0.3、platforms;android-35、build-tools 35.0.0）、Gradle 8.11.1、AGP 8.7.3、Kotlin 2.0.21 | ✅ `assembleDebug` 成功（836 KB APK）；✅ `testDebugUnitTest` 9/9 |
-| iOS | 无 macOS/Xcode；Windows 安装 Swift for Windows 6.4.4（如成功） | 纯逻辑 `swift test`（SwiftPM 包）；SwiftUI 部分仅静态审阅（Windows 无法编译） |
-| HarmonyOS | 下载 HarmonyOS Command Line Tools（5.0.5.200，含 hvigor/ohpm/SDK）；官方下载需华为账号，用的是公开镜像 | 尝试 hvigor 构建；若工具链不可用则标注未构建 |
+| Android | JDK 17.0.21.1（Temurin）、Android SDK（platform-tools 37.0.3、platforms;android-35、build-tools 35.0.0）、Gradle 8.11.1、AGP 8.7.3、Kotlin 2.0.21 | ✅ `assembleDebug` 成功（836 KB APK）；✅ `testDebugUnitTest` 9/9；桥的 jsdom 测试 5/5 |
+| iOS | 无 macOS/Xcode；Swift for Windows 安装包（2.1 GB）下载未完成 | ❌ 未编译；`PuppetryCore` 与 SwiftUI 源码只做人工审阅 |
+| HarmonyOS | HarmonyOS Command Line Tools 5.0.5.200（公开镜像，官方需华为账号；含 hvigor/ohpm/SDK API 13） | ✅ `hvigorw assembleHap` 成功 → `entry-default-unsigned.hap` 59 KB（未签名）；❌ 无真机验证 |
 
-> 详细实测结果以仓库根目录交付说明为准；本文件只记录方案与环境事实。
+> 详细实测结果以仓库 `src/clients/README.md` 为准；本文件只记录方案与环境事实。
 
 ## 6. 风险与后续
 

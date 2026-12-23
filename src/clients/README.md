@@ -66,7 +66,7 @@ src/clients/
 
 ## 各端构建
 
-### Android（已在本地完整验证）
+### Android（已在本地构建与单测验证）
 
 ```powershell
 cd src/clients/android
@@ -85,7 +85,7 @@ build-tools 35.0.0）、Gradle 8.11.1。环境变量：`JAVA_HOME`、`ANDROID_HO
 ### iOS（工程已写好；Windows 上无法构建 iOS）
 
 ```bash
-# 需要 macOS + Xcode 15+（iOS 16 部署目标）
+# 需要 macOS + Xcode 15+（iOS 17 部署目标）
 brew install xcodegen     # 或直接使用已有的 XcodeGen
 cd src/clients/ios
 xcodegen generate         # 由 project.yml 生成 PuppetryClient.xcodeproj
@@ -101,9 +101,9 @@ swift test
 ```
 
 - Windows 上无法编译 SwiftUI/UIKit 部分（无 Xcode、无 iOS SDK、无 macOS）。
-- 本机用 **Swift for Windows（swiftc）** 对 `PuppetryCore` 做编译与 `swift test`
-  （详见交付说明中的实际结果）；Xcode 工程 / SwiftUI 部分只做了人工审阅与语法静态检查，
-  **没有**在 macOS 上真正 build —— 首次在 Mac 上打开可能需要修少量编译错误。
+- 本机尝试安装 Swift for Windows（下载 2.1 GB 安装包）未完成，**没有**在 Windows 上跑过
+  `swift test`；`PuppetryCore` 与 SwiftUI 部分只做了人工审阅，**没有**在 macOS 上真正 build
+  —— 首次在 Mac 上打开可能需要修少量编译错误。Xcode 工程由 `project.yml` 经 XcodeGen 生成。
 
 ### HarmonyOS（Stage 模型，API 12）
 
@@ -113,10 +113,18 @@ cd src/clients/harmonyos
 hvigorw assembleHap --mode module -p product=default -p module=entry@default
 ```
 
-- 本机下载了 HarmonyOS Command Line Tools（5.0.5.200）并尝试了真实构建（见交付说明的
-  实际结果；若 SDK 许可/网络导致无法完成，则标注为「未在本地编译通过」）。
+本机用 **HarmonyOS Command Line Tools 5.0.5.200**（含 hvigor/ohpm/SDK API 13）实际构建通过：
+
+- 环境：`DEVECO_SDK_HOME=<tools>/sdk`、`DEVECO_NODE_HOME=<tools>/tool/node`、`JAVA_HOME=<JDK17>`；
+  `PATH` 加 `<tools>/bin` 与 `%JAVA_HOME%\bin`（打包阶段 `PackageHap` 需要 `java`）。
+- 产物：`entry/build/default/outputs/default/entry-default-unsigned.hap`（约 59 KB，
+  **未签名**——项目没有配置 signingConfigs，真机安装前需在 DevEco Studio 里配签名）。
+- 踩到的坑：`hvigor 5.0.5` 只接受 **modelVersion `5.0.2`**（`hvigor/hvigor-config.json5` 与
+  根 `oh-package.json5` 必须一致）；`OnShowFileSelectorEvent` 用 `event.result.handleFileList()`；
+  `WebviewController` 没有 `clearCache()`（用 `removeCache(true)` + `webview.WebStorage.deleteAllData()`）。
 - ArkTS 源码：`entry/src/main/ets/pages/Index.ets`（ArkWeb `Web` 组件 + `javaScriptProxy`
   桥 + `onShowFileSelector` 文件选择）。
+- **未做**：真机 / 模拟器验证（无 HarmonyOS 设备），安装包也未签名。
 
 ## 共享行为（三端一致）
 
@@ -144,6 +152,10 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default
 
 - 三端都不是"原生 UI"，而是混合壳：离线缓冲、原生推送未实现，依赖 Web 控制端自身的
   30s 轮询刷新。
+- Web 控制端本身依赖 WebCrypto 的 **Ed25519 + X25519**（`controller.js`）：要求
+  Chromium ≥ 113 的 Android System WebView、Safari 17+（iOS 17 部署目标）、HarmonyOS 5
+  ArkWeb。低版本 WebView 可能无法生成/导入身份。同时必须是 **https 安全上下文**（`localhost`
+  例外，局域网 `http://192.168.x.x` 不是安全上下文，WebCrypto 不可用）。
 - iOS 需要 macOS 才能构建；本仓库不包含 `.xcodeproj`（由 XcodeGen 的 `project.yml` 生成）。
 - HarmonyOS 未在真机上验证。
 - Android 未在模拟器/真机实跑 UI；只验证了编译与 JVM 单测。

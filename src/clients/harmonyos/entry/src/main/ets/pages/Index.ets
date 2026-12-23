@@ -149,12 +149,12 @@ struct Index {
       options.maxSelectNumber = 1;
       options.fileSuffixFilters = ['*|*'];
       documentPicker.select(options).then((uris: Array<string>) => {
-        event.handleFileList(uris);
+        event.result.handleFileList(uris);
       }).catch(() => {
-        event.handleFileList([]);
+        event.result.handleFileList([]);
       });
     } catch (e) {
-      event.handleFileList([]);
+      event.result.handleFileList([]);
     }
   }
 
@@ -183,7 +183,8 @@ struct Index {
       "d.forEach(function(x){if(x.name){indexedDB.deleteDatabase(x.name)}})})}}catch(e){}";
     try {
       this.controller.runJavaScript(js);
-      this.controller.clearCache(true);
+      this.controller.removeCache(true);
+      webview.WebStorage.deleteAllData();
     } catch (e) {
       // 忽略
     }
