@@ -23,6 +23,7 @@ Puppetry/                    # 本仓库根（git 仓库）
     designs/                 # 控制端（Puppeteer）UI 设计稿
   src/
     dsh-puppet/              # 受控端插件（Puppet，npm 包）
+    thread-server/           # 服务端 Thread Lite Relay（Rust + SQLite）
 ```
 
 ## 关键约定
@@ -30,6 +31,7 @@ Puppetry/                    # 本仓库根（git 仓库）
 ### 功能模块
 
 - **`src/dsh-puppet/`** — 受控端插件。改动后需完全重启 DSH（HMR 不重新 import 插件模块）；更新/发布流程见 [src/dsh-puppet/docs/UPDATE-AND-PUBLISH.md](src/dsh-puppet/docs/UPDATE-AND-PUBLISH.md)。受控端插件只做出站连接，不需要公网 IP。
+- **`src/thread-server/`** — Thread Lite Relay（L1）的 Rust 实现（axum + rusqlite/SQLite），与 `src/un-halt.com/thread` 的 PHP/MySQL 实现协议一致。改动后需 `cargo test` + `node scripts/e2e.mjs`（见其 README）。`target/` 与 `*.sqlite3` 不入库。
 
 ### 规范文档
 

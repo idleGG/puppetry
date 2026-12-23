@@ -4,6 +4,11 @@
 # Node.js
 node_modules/
 
+# Rust（thread-server）
+/src/thread-server/target/
+/src/thread-server/*.sqlite3
+/src/thread-server/*.sqlite3-*
+
 # 日志
 *.log
 
