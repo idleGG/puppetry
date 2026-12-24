@@ -44,11 +44,17 @@ src/clients/
   docs/
     research.md                 # 方案调研与决策
     design.md                   # UI / 交互 / 原生壳设计
+    build-install-test.md       # 打包 / 安装 / 测试 详细指南（从零装环境、签名、adb/hdc/simctl、验收清单、排障）
   android/                      # Kotlin，Gradle（AGP 8.7.3, compileSdk 35, minSdk 24）
   ios/                          # SwiftUI + WKWebView（XcodeGen 工程描述）
     PuppetryCore/               # 可跨平台跑的 Swift 纯逻辑包（swift test）
   harmonyos/                    # ArkTS + ArkWeb（Stage 模型，API 12）
+  scripts/serve-local.mjs       # 本地联调：静态托管 Web 控制端 + 反代 /thread/v1 到 Rust 服务端
 ```
+
+> **打包、安装、测试的完整步骤见 [docs/build-install-test.md](docs/build-install-test.md)**：
+> 环境从零安装、release 签名（Android keystore / iOS Archive+IPA / 鸿蒙 signingConfigs）、
+> `adb` / `xcrun simctl` / `hdc` 安装、测试命令、三端共用验收清单、常见问题排障、本地联调。
 
 ## 共享注入桥与自测
 
@@ -64,14 +70,32 @@ src/clients/
 - jsdom 测试覆盖：App 化样式注入 + `ready` 消息、blob 下载拦截 → base64 → `saveFile`、
   普通/无 `download` 链接不拦截、读 blob 失败发 `toast`、重复注入幂等（**5 项**）。
 
+## 本地联调（把客户端指向本地服务端）
+
+Rust `thread-server` 只提供 API；`scripts/serve-local.mjs` 静态托管 `src/un-halt.com` 并把
+`/thread/v1/*` 反代到它，让页面与 API 同源：
+
+```bash
+# 终端1：Rust 服务端（必须 --base-path /thread）
+cd src/thread-server && cargo build --release
+./target/release/thread-server --bind 127.0.0.1:8787 --db thread.sqlite3 --base-path /thread
+# 终端2：静态站点 + 反代
+cd src/clients && node scripts/serve-local.mjs --port 8080 --upstream http://127.0.0.1:8787
+# 浏览器： http://127.0.0.1:8080/thread/controller.html
+# Android/iOS/鸿蒙 设备：做端口反转后设置里填 http://localhost:8080/thread/controller.html
+```
+
+细节（端口反转命令、WebCrypto 安全上下文、重新配对）见
+[docs/build-install-test.md §0.2](docs/build-install-test.md#02-本地联调把客户端指向本地服务端)。
+
 ## 各端构建
 
 ### Android（已在本地构建与单测验证）
 
 ```powershell
 cd src/clients/android
-gradlew assembleDebug        # → app/build/outputs/apk/debug/app-debug.apk
-gradlew testDebugUnitTest    # 9 项 JVM 单测
+.\gradlew.bat assembleDebug     # → app/build/outputs/apk/debug/app-debug.apk
+.\gradlew.bat testDebugUnitTest # 9 项 JVM 单测
 ```
 
 本机工具链（2026-12-24 安装，位于 `C:\Users\lfgsu\devtools`）：

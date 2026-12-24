@@ -16,6 +16,10 @@ node_modules/
 /src/clients/android/build/
 /src/clients/android/app/build/
 /src/clients/android/local.properties
+/src/clients/android/keystore.properties
+/src/clients/android/*.jks
+/src/clients/android/*.keystore
+/src/clients/ios/ExportOptions.plist
 /src/clients/ios/PuppetryClient.xcodeproj/
 /src/clients/ios/PuppetryCore/.build/
 /src/clients/ios/PuppetryCore/.swiftpm/

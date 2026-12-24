@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -64,6 +65,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 仅 debug 构建开启 WebView 远程调试（chrome://inspect 需要）。
+        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
         val prefs = getSharedPreferences(ClientConfig.PREFS_NAME, MODE_PRIVATE)
         currentUrl = ClientConfig.normalizeControllerUrl(
             prefs.getString(ClientConfig.KEY_CONTROLLER_URL, ClientConfig.DEFAULT_CONTROLLER_URL)

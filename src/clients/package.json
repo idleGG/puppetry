@@ -1,9 +1,10 @@
-﻿{
+{
   "name": "puppetry-clients-tools",
   "private": true,
   "type": "module",
   "scripts": {
     "sync-bridge": "node scripts/sync-bridge.mjs",
+    "serve-local": "node scripts/serve-local.mjs",
     "test": "node --test scripts/bridge.test.mjs"
   },
   "devDependencies": {
