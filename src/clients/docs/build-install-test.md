@@ -466,6 +466,9 @@ cd src\clients
 npm install
 npm test                       # 5 项
 
+# 浏览器级冒烟（真实 Chromium 内核；需 thread-server 的 debug 二进制 + 本机 Edge/Chrome）
+npm run test:browser           # 12 项
+
 # Android
 cd android
 .\gradlew.bat testDebugUnitTest   # 9 项
@@ -504,6 +507,7 @@ swift test                     # ClientConfig / BridgeMessage
 | Android `gradlew.bat assembleDebug` | ✅ 成功，`app-debug.apk` 836,114 字节，aapt2 校验包名/权限通过 |
 | Android `gradlew.bat testDebugUnitTest` | ✅ 9/9 |
 | `npm test`（jsdom 桥测试） | ✅ 5/5 |
+| `npm run test:browser`（headless Edge + 本地 Rust server + serve-local） | ✅ 12/12（真实 Chromium：页面加载、WebCrypto Ed25519/X25519、IndexedDB、注入桥 blob 下载 → base64） |
 | `node scripts/sync-bridge.mjs` | ✅ 三端拷贝一致（4350 字节） |
 | HarmonyOS `hvigorw assembleHap` | ✅ BUILD SUCCESSFUL，`entry-default-unsigned.hap` 59,051 字节（未签名） |
 | `node scripts/serve-local.mjs` + Rust server | ✅ 静态 200、`/thread/v1/health` 200 反代、未签名 API 401 正确 |

@@ -69,6 +69,10 @@ src/clients/
 
 - jsdom 测试覆盖：App 化样式注入 + `ready` 消息、blob 下载拦截 → base64 → `saveFile`、
   普通/无 `download` 链接不拦截、读 blob 失败发 `toast`、重复注入幂等（**5 项**）。
+- 浏览器级冒烟 `npm run test:browser`（**12 项**）：用本机 headless Edge/Chrome 加载真实的
+  Web 控制端页面（配本地 Rust thread-server + serve-local），验证页面初始化、WebCrypto
+  Ed25519/X25519、IndexedDB 身份库、注入桥安装与真实 blob 下载 → base64 → `saveFile` 全链路。
+  需要 `src/thread-server` 的 debug 二进制；没有浏览器时打印 SKIP 并退出 0。
 
 ## 本地联调（把客户端指向本地服务端）
 

@@ -5,7 +5,8 @@
   "scripts": {
     "sync-bridge": "node scripts/sync-bridge.mjs",
     "serve-local": "node scripts/serve-local.mjs",
-    "test": "node --test scripts/bridge.test.mjs"
+    "test": "node --test scripts/bridge.test.mjs",
+    "test:browser": "node scripts/browser-smoke.mjs"
   },
   "devDependencies": {
     "jsdom": "^26.0.0"
